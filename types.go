@@ -1,0 +1,413 @@
+package mapsocket
+
+import (
+	"bytes"
+	"encoding/json"
+	"time"
+)
+
+/* ---------- time ---------- */
+
+// Time is a timestamp in an API response. It embeds time.Time, so t.Format, t.Before, t.IsZero etc. work
+// directly. It decodes RFC 3339 strings and treats null, "" and unreadable values as the zero time instead of
+// failing the whole response.
+type Time struct{ time.Time }
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (t *Time) UnmarshalJSON(b []byte) error {
+	t.Time = time.Time{}
+	if bytes.Equal(b, []byte("null")) {
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil
+	}
+	if v, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		t.Time = v
+	}
+	return nil
+}
+
+// MarshalJSON implements json.Marshaler; the zero time encodes as null.
+func (t Time) MarshalJSON() ([]byte, error) {
+	if t.IsZero() {
+		return []byte("null"), nil
+	}
+	return json.Marshal(t.Time.UTC().Format(time.RFC3339Nano))
+}
+
+/* ---------- geometry ---------- */
+
+// LatLng is a coordinate pair.
+type LatLng struct {
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+}
+
+// Point is a GeoJSON Point. Coordinates are [longitude, latitude], as in GeoJSON.
+type Point struct {
+	Type        string     `json:"type"`
+	Coordinates [2]float64 `json:"coordinates"`
+}
+
+// NewPoint returns a GeoJSON Point at latitude, longitude.
+func NewPoint(latitude, longitude float64) *Point {
+	return &Point{Type: "Point", Coordinates: [2]float64{longitude, latitude}}
+}
+
+// Latitude returns the point's latitude.
+func (p Point) Latitude() float64 { return p.Coordinates[1] }
+
+// Longitude returns the point's longitude.
+func (p Point) Longitude() float64 { return p.Coordinates[0] }
+
+// Geometry is any GeoJSON geometry (Point, Polygon, MultiPolygon). Coordinates are kept as raw JSON; use
+// NewPolygon / NewMultiPolygon to build one.
+type Geometry struct {
+	Type        string          `json:"type"`
+	Coordinates json.RawMessage `json:"coordinates"`
+}
+
+// NewPolygon returns a GeoJSON Polygon. Each ring is a closed list of [longitude, latitude] positions; the
+// first ring is the outer boundary, the rest are holes.
+func NewPolygon(rings ...[][2]float64) *Geometry {
+	return newGeometry("Polygon", rings)
+}
+
+// NewMultiPolygon returns a GeoJSON MultiPolygon from polygons given as rings of [longitude, latitude].
+func NewMultiPolygon(polygons ...[][][2]float64) *Geometry {
+	return newGeometry("MultiPolygon", polygons)
+}
+
+func newGeometry(kind string, coords any) *Geometry {
+	b, _ := json.Marshal(coords) // slices of float arrays always encode
+	return &Geometry{Type: kind, Coordinates: b}
+}
+
+/* ---------- enums (string types that accept unknown values) ---------- */
+
+// EventType is a geofencing event type. Unknown values from newer API versions decode as-is.
+type EventType string
+
+// Event types.
+const (
+	EventUserEnteredGeofence               EventType = "user.entered_geofence"
+	EventUserExitedGeofence                EventType = "user.exited_geofence"
+	EventUserDwelledInGeofence             EventType = "user.dwelled_in_geofence"
+	EventUserEnteredPlace                  EventType = "user.entered_place"
+	EventUserExitedPlace                   EventType = "user.exited_place"
+	EventUserEnteredRegionCountry          EventType = "user.entered_region_country"
+	EventUserExitedRegionCountry           EventType = "user.exited_region_country"
+	EventUserEnteredRegionState            EventType = "user.entered_region_state"
+	EventUserExitedRegionState             EventType = "user.exited_region_state"
+	EventUserEnteredBeacon                 EventType = "user.entered_beacon"
+	EventUserExitedBeacon                  EventType = "user.exited_beacon"
+	EventUserStartedTrip                   EventType = "user.started_trip"
+	EventUserUpdatedTrip                   EventType = "user.updated_trip"
+	EventUserApproachingTripDestination    EventType = "user.approaching_trip_destination"
+	EventUserArrivedAtTripDestination      EventType = "user.arrived_at_trip_destination"
+	EventUserArrivedAtWrongTripDestination EventType = "user.arrived_at_wrong_trip_destination"
+	EventUserStoppedTrip                   EventType = "user.stopped_trip"
+)
+
+// Known reports whether t is one of the event types this SDK version knows.
+func (t EventType) Known() bool {
+	switch t {
+	case EventUserEnteredGeofence, EventUserExitedGeofence, EventUserDwelledInGeofence, EventUserEnteredPlace,
+		EventUserExitedPlace, EventUserEnteredRegionCountry, EventUserExitedRegionCountry, EventUserEnteredRegionState,
+		EventUserExitedRegionState, EventUserEnteredBeacon, EventUserExitedBeacon, EventUserStartedTrip,
+		EventUserUpdatedTrip, EventUserApproachingTripDestination, EventUserArrivedAtTripDestination,
+		EventUserArrivedAtWrongTripDestination, EventUserStoppedTrip:
+		return true
+	}
+	return false
+}
+
+// Verification is an event's review state.
+type Verification string
+
+// Verification states.
+const (
+	VerificationUnverified Verification = "unverified"
+	VerificationAccepted   Verification = "accepted"
+	VerificationRejected   Verification = "rejected"
+)
+
+// GeofenceType is how a geofence's shape is defined.
+type GeofenceType string
+
+// Geofence types.
+const (
+	GeofenceCircle    GeofenceType = "circle"
+	GeofencePolygon   GeofenceType = "polygon"
+	GeofenceIsochrone GeofenceType = "isochrone"
+)
+
+// TravelMode is how people travel, for isochrones and trips.
+type TravelMode string
+
+// Travel modes.
+const (
+	ModeFoot      TravelMode = "foot"
+	ModeBike      TravelMode = "bike"
+	ModeCar       TravelMode = "car"
+	ModeTruck     TravelMode = "truck"
+	ModeMotorbike TravelMode = "motorbike"
+)
+
+// TripStatus is a trip's state.
+type TripStatus string
+
+// Trip statuses. TripExpired is set by the server only.
+const (
+	TripStarted     TripStatus = "started"
+	TripApproaching TripStatus = "approaching"
+	TripArrived     TripStatus = "arrived"
+	TripCompleted   TripStatus = "completed"
+	TripCanceled    TripStatus = "canceled"
+	TripExpired     TripStatus = "expired"
+)
+
+// DeviceType is the platform a location came from.
+type DeviceType string
+
+// Device types.
+const (
+	DeviceIOS     DeviceType = "iOS"
+	DeviceAndroid DeviceType = "Android"
+	DeviceWeb     DeviceType = "Web"
+	DeviceOther   DeviceType = "Other"
+)
+
+// BeaconType is a beacon protocol.
+type BeaconType string
+
+// Beacon types.
+const (
+	BeaconIBeacon   BeaconType = "ibeacon"
+	BeaconEddystone BeaconType = "eddystone"
+)
+
+/* ---------- references embedded in events and users ---------- */
+
+// GeofenceRef is a geofence as events and users carry it.
+type GeofenceRef struct {
+	ID                string         `json:"id"`
+	Tag               string         `json:"tag"`
+	ExternalID        string         `json:"externalId"`
+	Description       string         `json:"description"`
+	Metadata          map[string]any `json:"metadata,omitempty"`
+	ExternalProjectID *string        `json:"externalProjectId,omitempty"`
+	ExternalTaskID    *string        `json:"externalTaskId,omitempty"`
+}
+
+// Chain is a brand a place belongs to.
+type Chain struct {
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
+// PlaceRef is a place as events and users carry it.
+type PlaceRef struct {
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Chain      *Chain   `json:"chain,omitempty"`
+	Categories []string `json:"categories,omitempty"`
+}
+
+// RegionRef is a country or state.
+type RegionRef struct {
+	Type    string  `json:"type"` // "country" or "state"
+	Code    string  `json:"code"`
+	Name    string  `json:"name"`
+	Flag    *string `json:"flag,omitempty"`
+	Allowed *bool   `json:"allowed,omitempty"`
+}
+
+// BeaconRef is a beacon as events and users carry it.
+type BeaconRef struct {
+	ID          string         `json:"id"`
+	Tag         string         `json:"tag"`
+	ExternalID  string         `json:"externalId"`
+	Description string         `json:"description"`
+	Metadata    map[string]any `json:"metadata,omitempty"`
+}
+
+/* ---------- resources ---------- */
+
+// Geofence is a geofence.
+type Geofence struct {
+	ID                    string                `json:"id"`
+	ProjectID             string                `json:"projectId,omitempty"`
+	Type                  GeofenceType          `json:"type"`
+	Tag                   string                `json:"tag"`
+	ExternalID            string                `json:"externalId"`
+	ExternalProjectID     *string               `json:"externalProjectId,omitempty"`
+	ExternalTaskID        *string               `json:"externalTaskId,omitempty"`
+	Description           string                `json:"description"`
+	Metadata              map[string]any        `json:"metadata,omitempty"`
+	Geometry              *Geometry             `json:"geometry,omitempty"`
+	Radius                *float64              `json:"radius,omitempty"`
+	Center                *Point                `json:"center,omitempty"`
+	Minutes               *int                  `json:"minutes,omitempty"`
+	Mode                  *TravelMode           `json:"mode,omitempty"`
+	DwellThresholdMinutes *int                  `json:"dwellThresholdMinutes,omitempty"`
+	Enabled               bool                  `json:"enabled"`
+	UserIDs               []string              `json:"userIds,omitempty"`
+	IP                    []string              `json:"ip,omitempty"`
+	StopDetection         *bool                 `json:"stopDetection,omitempty"`
+	OperatingHours        map[string][][]string `json:"operatingHours,omitempty"`
+	Timezone              string                `json:"timezone,omitempty"`
+	CurrentlyOperating    bool                  `json:"currentlyOperating"`
+	DisableAfter          *Time                 `json:"disableAfter,omitempty"`
+	DeleteAfter           *Time                 `json:"deleteAfter,omitempty"`
+	CreatedAt             Time                  `json:"createdAt"`
+	UpdatedAt             Time                  `json:"updatedAt"`
+	// Distance is meters from the search point; set by Geofences.Search only.
+	Distance *float64 `json:"distance,omitempty"`
+}
+
+// UserFraud is a tracked user's fraud state.
+type UserFraud struct {
+	Passed            bool     `json:"passed"`
+	Bypassed          bool     `json:"bypassed"`
+	Blocked           bool     `json:"blocked"`
+	BlockedUntil      *Time    `json:"blockedUntil,omitempty"`
+	Mocked            bool     `json:"mocked"`
+	Jumped            bool     `json:"jumped"`
+	Inaccurate        bool     `json:"inaccurate"`
+	CountryNotAllowed bool     `json:"countryNotAllowed"`
+	FailureReasons    []string `json:"failureReasons,omitempty"`
+	LastMockedAt      *Time    `json:"lastMockedAt,omitempty"`
+	LastJumpedAt      *Time    `json:"lastJumpedAt,omitempty"`
+	LastInaccurateAt  *Time    `json:"lastInaccurateAt,omitempty"`
+}
+
+// TrackedUser is a person or device you track, as of its last location.
+type TrackedUser struct {
+	ID          string         `json:"id,omitempty"`
+	ProjectID   string         `json:"projectId,omitempty"`
+	UserID      string         `json:"userId"`
+	DeviceID    *string        `json:"deviceId,omitempty"`
+	Description *string        `json:"description,omitempty"`
+	Location    *Point         `json:"location,omitempty"`
+	Accuracy    *float64       `json:"accuracy,omitempty"`
+	Stopped     *bool          `json:"stopped,omitempty"`
+	Foreground  *bool          `json:"foreground,omitempty"`
+	DeviceType  *DeviceType    `json:"deviceType,omitempty"`
+	DeviceOS    *string        `json:"deviceOS,omitempty"`
+	DeviceMake  *string        `json:"deviceMake,omitempty"`
+	DeviceModel *string        `json:"deviceModel,omitempty"`
+	GeofenceIDs []string       `json:"geofenceIds,omitempty"`
+	Geofences   []GeofenceRef  `json:"geofences,omitempty"`
+	Place       *PlaceRef      `json:"place,omitempty"`
+	Country     *RegionRef     `json:"country,omitempty"`
+	State       *RegionRef     `json:"state,omitempty"`
+	Beacons     []BeaconRef    `json:"beacons,omitempty"`
+	Fraud       *UserFraud     `json:"fraud,omitempty"`
+	Trip        *Trip          `json:"trip,omitempty"`
+	Metadata    map[string]any `json:"metadata,omitempty"`
+	LastSeenAt  *Time          `json:"lastSeenAt,omitempty"`
+	UpdatedAt   *Time          `json:"updatedAt,omitempty"`
+	CreatedAt   *Time          `json:"createdAt,omitempty"`
+	// Distance is meters from the search point; set by Users.Search only.
+	Distance *float64 `json:"distance,omitempty"`
+}
+
+// Event is a geofencing event (a user entering a geofence, starting a trip, …).
+type Event struct {
+	ID                 string       `json:"id"`
+	ProjectID          string       `json:"projectId,omitempty"`
+	Type               EventType    `json:"type"`
+	UserID             string       `json:"userId"`
+	DeviceID           *string      `json:"deviceId,omitempty"`
+	Geofence           *GeofenceRef `json:"geofence,omitempty"`
+	Place              *PlaceRef    `json:"place,omitempty"`
+	Region             *RegionRef   `json:"region,omitempty"`
+	Beacon             *BeaconRef   `json:"beacon,omitempty"`
+	Trip               *Trip        `json:"trip,omitempty"`
+	Location           *Point       `json:"location,omitempty"`
+	Accuracy           *float64     `json:"accuracy,omitempty"`
+	Confidence         *int         `json:"confidence,omitempty"` // 3 fully inside, 2 inside crossing the edge, 1 outside within accuracy
+	Duration           *float64     `json:"duration,omitempty"`   // minutes inside, for dwell and exit events
+	CurrentlyOperating *bool        `json:"currentlyOperating,omitempty"`
+	Verification       Verification `json:"verification,omitempty"`
+	VerifiedAt         *Time        `json:"verifiedAt,omitempty"`
+	CreatedAt          Time         `json:"createdAt"`                 // when the location was recorded
+	ActualCreatedAt    *Time        `json:"actualCreatedAt,omitempty"` // when the server received it
+}
+
+// TripETA is a trip's estimated time of arrival.
+type TripETA struct {
+	Duration float64 `json:"duration"` // minutes
+	Distance float64 `json:"distance"` // meters
+	Source   string  `json:"source"`   // "routing" or "estimate"
+}
+
+// TripDelay is how late a trip is against its scheduled arrival.
+type TripDelay struct {
+	ScheduledArrivalTimeDelay float64 `json:"scheduledArrivalTimeDelay"` // minutes late (negative: early)
+	Delayed                   bool    `json:"delayed"`
+}
+
+// Trip is a journey to a destination geofence. Events carry a subset of these fields.
+type Trip struct {
+	ID                            string         `json:"id"`
+	ProjectID                     string         `json:"projectId,omitempty"`
+	ExternalID                    string         `json:"externalId"`
+	UserID                        string         `json:"userId,omitempty"`
+	ExternalProjectID             *string        `json:"externalProjectId,omitempty"`
+	ExternalTaskID                *string        `json:"externalTaskId,omitempty"`
+	Mode                          TravelMode     `json:"mode,omitempty"`
+	Status                        TripStatus     `json:"status"`
+	DestinationGeofenceTag        *string        `json:"destinationGeofenceTag,omitempty"`
+	DestinationGeofenceExternalID *string        `json:"destinationGeofenceExternalId,omitempty"`
+	DestinationLocation           *Point         `json:"destinationLocation,omitempty"`
+	ApproachingThreshold          *int           `json:"approachingThreshold,omitempty"`
+	ScheduledArrivalAt            *Time          `json:"scheduledArrivalAt,omitempty"`
+	Metadata                      map[string]any `json:"metadata,omitempty"`
+	ETA                           *TripETA       `json:"eta,omitempty"`
+	Delay                         *TripDelay     `json:"delay,omitempty"`
+	StartedAt                     *Time          `json:"startedAt,omitempty"`
+	ApproachingAt                 *Time          `json:"approachingAt,omitempty"`
+	ArrivedAt                     *Time          `json:"arrivedAt,omitempty"`
+	EndedAt                       *Time          `json:"endedAt,omitempty"`
+	CreatedAt                     *Time          `json:"createdAt,omitempty"`
+	UpdatedAt                     *Time          `json:"updatedAt,omitempty"`
+}
+
+// Place is a point of interest: shared (source "osm") or one of your own (source "custom").
+type Place struct {
+	ID         string         `json:"id"`
+	ProjectID  *string        `json:"projectId,omitempty"`
+	Name       string         `json:"name"`
+	Chain      *Chain         `json:"chain,omitempty"`
+	Categories []string       `json:"categories"`
+	Geometry   *Geometry      `json:"geometry,omitempty"`
+	Source     string         `json:"source,omitempty"`
+	ExternalID *string        `json:"externalId,omitempty"`
+	Metadata   map[string]any `json:"metadata,omitempty"`
+	// Distance is meters from the search point; set by SearchPlaces only.
+	Distance *float64 `json:"distance,omitempty"`
+}
+
+// Beacon is a Bluetooth beacon (iBeacon or Eddystone).
+type Beacon struct {
+	ID          string         `json:"id"`
+	ProjectID   string         `json:"projectId,omitempty"`
+	Tag         string         `json:"tag"`
+	ExternalID  string         `json:"externalId"`
+	Description string         `json:"description"`
+	Type        BeaconType     `json:"type"`
+	UUID        *string        `json:"uuid,omitempty"`
+	Major       *string        `json:"major,omitempty"`
+	Minor       *string        `json:"minor,omitempty"`
+	UID         *string        `json:"uid,omitempty"`
+	Instance    *string        `json:"instance,omitempty"`
+	Location    *Point         `json:"location,omitempty"`
+	Metadata    map[string]any `json:"metadata,omitempty"`
+	Enabled     bool           `json:"enabled"`
+	CreatedAt   Time           `json:"createdAt"`
+	UpdatedAt   Time           `json:"updatedAt"`
+}

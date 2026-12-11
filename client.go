@@ -1,0 +1,346 @@
+// Package mapsocket is the Go client for the MapSocket API (https://mapsocket.com/docs/api/).
+//
+// Create a client with a secret key (sk_live_…) on your server:
+//
+//	client := mapsocket.NewClient(os.Getenv("MAPSOCKET_SECRET_KEY"))
+//	res, err := client.Track(ctx, &mapsocket.TrackParams{UserID: "courier-118", Latitude: 38.7102, Longitude: -9.1404})
+//
+// Every method takes a context.Context. Failed calls return a *Error carrying the HTTP status and the API's
+// error code. Rate-limited calls (429 rate_limited), 502/503/504 responses and network errors are retried
+// automatically with exponential backoff and jitter, honouring Retry-After.
+package mapsocket
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	// DefaultBaseURL is the MapSocket API host. Paths are under /v1.
+	DefaultBaseURL = "https://api.mapsocket.com"
+	// DefaultTimeout bounds each HTTP attempt.
+	DefaultTimeout = 10 * time.Second
+	// DefaultMaxRetries is how many times a retryable failure is retried.
+	DefaultMaxRetries = 3
+
+	userAgent       = "mapsocket-go/" + Version
+	baseBackoff     = 500 * time.Millisecond
+	maxBackoff      = 8 * time.Second
+	maxErrorBodyLen = 1 << 16
+)
+
+// Client calls the MapSocket API. It is safe for concurrent use.
+type Client struct {
+	// Geofences manages geofences and runs geofence checks and searches.
+	Geofences *GeofencesService
+	// Trips manages trips.
+	Trips *TripsService
+	// Events lists, reads, deletes and verifies geofencing events.
+	Events *EventsService
+	// Users lists, reads, searches and deletes tracked users.
+	Users *UsersService
+	// Beacons manages beacons.
+	Beacons *BeaconsService
+	// Places manages your custom places.
+	Places *PlacesService
+	// Fraud blocks and unblocks users.
+	Fraud *FraudService
+
+	key        string
+	baseURL    string
+	httpClient *http.Client
+	timeout    time.Duration
+	maxRetries int
+
+	// sleep waits between retries; replaced in tests.
+	sleep func(ctx context.Context, d time.Duration) error
+}
+
+// Option configures a Client.
+type Option func(*Client)
+
+// WithBaseURL points the client at another API host, e.g. a mock server in tests. Default https://api.mapsocket.com.
+func WithBaseURL(baseURL string) Option {
+	return func(c *Client) { c.baseURL = strings.TrimRight(baseURL, "/") }
+}
+
+// WithHTTPClient sets the http.Client used for requests. Default: a new http.Client.
+func WithHTTPClient(hc *http.Client) Option {
+	return func(c *Client) {
+		if hc != nil {
+			c.httpClient = hc
+		}
+	}
+}
+
+// WithTimeout bounds each HTTP attempt (default 10 s). Zero or less disables the per-attempt timeout; the
+// context still applies.
+func WithTimeout(d time.Duration) Option {
+	return func(c *Client) { c.timeout = d }
+}
+
+// WithMaxRetries sets how many times a retryable failure is retried (default 3). Zero disables retries.
+func WithMaxRetries(n int) Option {
+	return func(c *Client) {
+		if n < 0 {
+			n = 0
+		}
+		c.maxRetries = n
+	}
+}
+
+// NewClient returns a client authenticated with key. Server code should use a secret key (sk_live_…); a
+// publishable key (pk_live_…) only works for Track, Context, SearchPlaces, Elevation, geofence checks and
+// trip create/update.
+func NewClient(key string, opts ...Option) *Client {
+	c := &Client{
+		key:        key,
+		baseURL:    DefaultBaseURL,
+		httpClient: &http.Client{},
+		timeout:    DefaultTimeout,
+		maxRetries: DefaultMaxRetries,
+		sleep:      sleepCtx,
+	}
+	for _, o := range opts {
+		o(c)
+	}
+	c.Geofences = &GeofencesService{c}
+	c.Trips = &TripsService{c}
+	c.Events = &EventsService{c}
+	c.Users = &UsersService{c}
+	c.Beacons = &BeaconsService{c}
+	c.Places = &PlacesService{c}
+	c.Fraud = &FraudService{c}
+	return c
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// do sends a request to /v1+path and decodes a JSON response into out (if non-nil). It returns the final HTTP
+// status. Retryable failures are retried per the SDK spec.
+func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any) (int, error) {
+	if ctx == nil {
+		return 0, errors.New("mapsocket: nil context")
+	}
+	var payload []byte
+	if body != nil {
+		var err error
+		if payload, err = json.Marshal(body); err != nil {
+			return 0, fmt.Errorf("mapsocket: encoding request body: %w", err)
+		}
+	}
+	u := c.baseURL + "/v1" + path
+	if len(query) > 0 {
+		u += "?" + query.Encode()
+	}
+
+	for attempt := 0; ; attempt++ {
+		status, err := c.once(ctx, method, u, payload, out)
+		if err == nil {
+			return status, nil
+		}
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		wait, retry := c.retryable(err, attempt)
+		if !retry {
+			return status, err
+		}
+		if serr := c.sleep(ctx, wait); serr != nil {
+			return 0, serr
+		}
+	}
+}
+
+// retryable reports whether err should be retried after this attempt, and after how long.
+func (c *Client) retryable(err error, attempt int) (time.Duration, bool) {
+	if attempt >= c.maxRetries {
+		return 0, false
+	}
+	var e *Error
+	if !errors.As(err, &e) {
+		return 0, false
+	}
+	switch {
+	case e.Status == 0 && e.Code == CodeNetworkError:
+	case e.Status == http.StatusTooManyRequests && (e.Code == CodeRateLimited || e.Code == ""):
+	case e.Status == http.StatusBadGateway, e.Status == http.StatusServiceUnavailable, e.Status == http.StatusGatewayTimeout:
+	default:
+		return 0, false
+	}
+	if e.RetryAfter > 0 {
+		return e.RetryAfter, true
+	}
+	return backoff(attempt), true
+}
+
+// backoff is exponential with full jitter: a random wait in [0, min(maxBackoff, base*2^attempt)], at least
+// a tenth of the ceiling so retries never spin.
+func backoff(attempt int) time.Duration {
+	ceil := baseBackoff << uint(attempt)
+	if ceil > maxBackoff || ceil <= 0 {
+		ceil = maxBackoff
+	}
+	floor := ceil / 10
+	return floor + time.Duration(rand.Int63n(int64(ceil-floor)+1))
+}
+
+func (c *Client) once(ctx context.Context, method, u string, payload []byte, out any) (int, error) {
+	actx := ctx
+	if c.timeout > 0 {
+		var cancel context.CancelFunc
+		actx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
+	var rd io.Reader
+	if payload != nil {
+		rd = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(actx, method, u, rd)
+	if err != nil {
+		return 0, fmt.Errorf("mapsocket: building request: %w", err)
+	}
+	req.Header.Set("Authorization", c.key)
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Accept", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	res, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, &Error{Code: CodeNetworkError, Message: err.Error(), err: err}
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode >= 300 {
+		return res.StatusCode, parseError(res)
+	}
+	if out == nil || res.StatusCode == http.StatusNoContent {
+		_, _ = io.Copy(io.Discard, res.Body)
+		return res.StatusCode, nil
+	}
+	data, err := io.ReadAll(res.Body)
+	if err != nil {
+		return res.StatusCode, &Error{Code: CodeNetworkError, Message: err.Error(), err: err}
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return res.StatusCode, fmt.Errorf("mapsocket: decoding %d response: %w", res.StatusCode, err)
+	}
+	return res.StatusCode, nil
+}
+
+func parseError(res *http.Response) *Error {
+	data, _ := io.ReadAll(io.LimitReader(res.Body, maxErrorBodyLen))
+	e := &Error{Status: res.StatusCode, RetryAfter: parseRetryAfter(res.Header.Get("Retry-After"))}
+	var body struct {
+		Error *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(data, &body) == nil && body.Error != nil {
+		e.Code, e.Message = body.Error.Code, body.Error.Message
+	}
+	if e.Message == "" {
+		e.Message = strings.TrimSpace(string(data))
+		if e.Message == "" {
+			e.Message = http.StatusText(res.StatusCode)
+		}
+	}
+	return e
+}
+
+// parseRetryAfter reads delay-seconds or an HTTP date.
+func parseRetryAfter(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if s, err := strconv.ParseFloat(v, 64); err == nil {
+		if s <= 0 {
+			return 0
+		}
+		return time.Duration(s * float64(time.Second))
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+/* ---------- small helpers ---------- */
+
+// Ptr returns a pointer to v, for optional fields: mapsocket.Ptr(true), mapsocket.Ptr(12.5).
+func Ptr[T any](v T) *T { return &v }
+
+// String returns a pointer to s.
+func String(s string) *string { return &s }
+
+// Bool returns a pointer to b.
+func Bool(b bool) *bool { return &b }
+
+// Int returns a pointer to n.
+func Int(n int) *int { return &n }
+
+// Float64 returns a pointer to f.
+func Float64(f float64) *float64 { return &f }
+
+// formatFloat never uses exponent notation: the API parses "lat,lng" with a plain-decimal pattern.
+func formatFloat(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
+
+func latLng(lat, lng float64) string { return formatFloat(lat) + "," + formatFloat(lng) }
+
+func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+func esc(s string) string { return url.PathEscape(s) }
+
+// query collects optional query parameters, skipping zero values.
+type query url.Values
+
+func (q query) str(k, v string) {
+	if v != "" {
+		url.Values(q).Set(k, v)
+	}
+}
+func (q query) list(k string, v []string) {
+	if len(v) > 0 {
+		url.Values(q).Set(k, strings.Join(v, ","))
+	}
+}
+func (q query) int(k string, v int) {
+	if v > 0 {
+		url.Values(q).Set(k, strconv.Itoa(v))
+	}
+}
+func (q query) float(k string, v float64) {
+	if v > 0 {
+		url.Values(q).Set(k, formatFloat(v))
+	}
+}
+func (q query) time(k string, v time.Time) {
+	if !v.IsZero() {
+		url.Values(q).Set(k, formatTime(v))
+	}
+}
