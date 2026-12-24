@@ -80,11 +80,15 @@ More in [`examples/`](examples).
 | `client.Users` | `List`, `Get`, `Delete`, `Search` |
 | `client.Beacons` | `List`, `Create`, `Get`, `Upsert`, `Delete` |
 | `client.Places` | `List`, `Create`, `Delete` (your custom places) |
-| `client.Fraud` | `Block`, `Unblock` |
+| `client.Fraud` | `Check` (`POST /v1/fraud/check`, paid plans), `GetUser` (`GET /v1/fraud/users/{userId}`), `ListSignals` (`GET /v1/fraud/signals`), `Block`, `Unblock` |
 
 Every method takes a `context.Context` first. Optional fields are pointers; `mapsocket.String`, `Bool`, `Int`,
 `Float64` and the generic `mapsocket.Ptr` make them. Coordinates in GeoJSON (`Point.Coordinates`) are
 `[longitude, latitude]`; `NewPoint` takes latitude first.
+
+`EventType`, `FraudLevel` and `FraudSignalCode` are string types with constants for the known values; values the
+SDK doesn't know yet decode as they are, and `Known()` tells them apart. `Fraud.Check` takes a `FraudCheckParams`,
+which has the fields of `TrackParams` with `UserID` optional: convert one with `mapsocket.FraudCheckParams(p)`.
 
 ## Options
 
