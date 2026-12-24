@@ -1,4 +1,4 @@
 package mapsocket
 
 // Version is the version of this SDK. It is sent in the User-Agent header as mapsocket-go/<Version>.
-const Version = "0.3.0"
+const Version = "0.4.0"

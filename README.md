@@ -80,13 +80,13 @@ More in [`examples/`](examples).
 | `client.Users` | `List`, `Get`, `Delete`, `Search` |
 | `client.Beacons` | `List`, `Create`, `Get`, `Upsert`, `Delete` |
 | `client.Places` | `List`, `Create`, `Delete` (your custom places) |
-| `client.Fraud` | `Check` (`POST /v1/fraud/check`, paid plans), `GetUser` (`GET /v1/fraud/users/{userId}`), `ListSignals` (`GET /v1/fraud/signals`), `Block`, `Unblock` |
+| `client.Fraud` | `Check` (`POST /v1/fraud/check`, paid plans), `GetUser` (`GET /v1/fraud/users/{userId}`), `ListSignals` (`GET /v1/fraud/signals`), `Block`, `Unblock`, `Challenge` (`POST /v1/fraud/challenge`), `Attest` (`POST /v1/fraud/attest`) |
 
 Every method takes a `context.Context` first. Optional fields are pointers; `mapsocket.String`, `Bool`, `Int`,
 `Float64` and the generic `mapsocket.Ptr` make them. Coordinates in GeoJSON (`Point.Coordinates`) are
 `[longitude, latitude]`; `NewPoint` takes latitude first.
 
-`EventType`, `FraudLevel` and `FraudSignalCode` are string types with constants for the known values; values the
+`EventType`, `FraudLevel`, `FraudSignalCode` and `FraudVerdict` are string types with constants for the known values; values the
 SDK doesn't know yet decode as they are, and `Known()` tells them apart. `Fraud.Check` takes a `FraudCheckParams`,
 which has the fields of `TrackParams` with `UserID` optional: convert one with `mapsocket.FraudCheckParams(p)`.
 
@@ -94,6 +94,22 @@ Set `IP` on `TrackParams` (and so on `FraudCheckParams`) to the end user's IP so
 IP country) run on their address rather than your server's. Without it, those signals are skipped. They run on paid
 plans once the project turns on network signals in its fraud settings. MapSocket keeps only facts derived from the
 IP (returned as `Network`), never the address.
+
+Set `TimeZone` to the device's IANA time zone (e.g. `"Europe/Lisbon"`, at most 64 characters) for the time-zone
+signal (`fraud_timezone_mismatch`), which compares it with the zone at the coordinate.
+A name the API doesn't know is ignored (no signal); one over 64 characters is refused with 400 `invalid_input`.
+
+Device attestation (Play Integrity on Android, App Attest on iOS) normally runs inside the MapSocket mobile SDKs.
+`Fraud.Challenge` and `Fraud.Attest` are for relaying it through your server for your own app, with either key: get
+a nonce, have the app produce a token (Android, `Token`) or an attestation or assertion (iOS, `KeyID` with
+`Attestation` the first time, then `Assertion`) with it, and send that back. The verdict is stored for the device and
+returned as `Device` (`Platform`, `Verdict`, `AttestedAt`, `ExpiresAt`; nil when there's none), and a failed verdict
+raises `fraud_integrity_failed` or `fraud_attestation_failed`. Both need a paid plan and attestation turned on and set
+up in the project's fraud settings, else 402 `CodePlanLimit`, 409 `CodeAttestationOff` or
+`CodeAttestationNotConfigured`. A nonce is single use and lasts 5 minutes: `Attest` answers 400 `CodeInvalidNonce`
+for a used or expired one, and the fix is a new `Challenge`. For that reason `Attest` isn't retried after an error
+that may have reached the API (a network error, timeout or 5xx), only after 429 `rate_limited`. Other errors: 400 `CodeInvalidAttestation`, 409 `CodeAttestationKeyUnknown` and 429 `rate_limited`
+(10 challenges a minute per device).
 
 ## Options
 
@@ -115,7 +131,8 @@ so `errors.Is(err, context.Canceled)` works.
 
 The client retries on its own, up to 3 times with exponential backoff and jitter, but only on 429 `rate_limited`
 (waiting for `Retry-After` when the API sends it), 502, 503, 504 and network errors. Other 4xx errors, including
-429 `monthly_quota_exceeded`, are returned immediately.
+429 `monthly_quota_exceeded`, are returned immediately. `Fraud.Attest` isn't safe to send twice (its nonce is single
+use), so it's retried only after 429 `rate_limited`.
 
 ## Webhooks
 

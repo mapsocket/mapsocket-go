@@ -6,7 +6,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -25,19 +27,22 @@ func TestFraudCheckSendsAFixAndDecodesTheScore(t *testing.T) {
 		_, _ = io.WriteString(w, `{"fraud":{"passed":false,"score":85,"level":"high",
 			"signals":[{"code":"fraud_automation","weight":40,"data":{}},{"code":"fraud_new_kind","weight":45,"data":{"x":1}}],
 			"failureReasons":["fraud_automation","fraud_new_kind"],"blocked":false,"bypassed":false,"mocked":false,
-			"jumped":false,"inaccurate":false,"countryNotAllowed":false,"wouldSuppressEvents":true,"wouldBlock":true},
+			"jumped":false,"inaccurate":false,"countryNotAllowed":false,"wouldSuppressEvents":true,"wouldBlock":true,
+			"device":{"platform":"android","verdict":"failed","attestedAt":"2026-12-25T09:00:00.000Z","expiresAt":"2026-12-26T09:00:00.000Z"}},
 			"country":{"type":"country","code":"PT","name":"Portugal","allowed":true}}`)
 	})
 	recorded := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 	res, err := c.Fraud.Check(context.Background(), &FraudCheckParams{
 		Latitude: 38.7, Longitude: -9.1, Accuracy: Float64(5), Speed: Float64(1.5), Course: Float64(270),
-		Emulator: Bool(false), Rooted: Bool(false), Webdriver: Bool(true), IP: String("203.0.113.7"), RecordedAt: &recorded,
+		Emulator: Bool(false), Rooted: Bool(false), Webdriver: Bool(true), IP: String("203.0.113.7"), TimeZone: String("Europe/Lisbon"),
+		RecordedAt: &recorded,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]any{"latitude": 38.7, "longitude": -9.1, "accuracy": 5.0, "speed": 1.5, "course": 270.0,
-		"emulator": false, "rooted": false, "webdriver": true, "ip": "203.0.113.7", "recordedAt": "2026-12-20T10:00:00Z"}
+		"emulator": false, "rooted": false, "webdriver": true, "ip": "203.0.113.7", "timeZone": "Europe/Lisbon",
+		"recordedAt": "2026-12-20T10:00:00Z"}
 	if !reflect.DeepEqual(bodies[0], want) {
 		t.Errorf("body = %v, want %v (no userId when empty)", bodies[0], want)
 	}
@@ -48,6 +53,17 @@ func TestFraudCheckSendsAFixAndDecodesTheScore(t *testing.T) {
 	}
 	if !FraudSignalIPTor.Known() || !FraudSignalIPFar.Known() {
 		t.Error("network signal codes should be known")
+	}
+	for _, code := range []FraudSignalCode{FraudSignalIntegrityFailed, FraudSignalAttestationFailed,
+		FraudSignalNoAttestation, FraudSignalTimeZoneMismatch} {
+		if !code.Known() {
+			t.Errorf("%s should be known", code)
+		}
+	}
+	if d := f.Device; d == nil || d.Platform != FraudPlatformAndroid || d.Verdict != FraudVerdictFailed ||
+		!d.AttestedAt.Equal(time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)) || d.ExpiresAt == nil ||
+		!d.ExpiresAt.Equal(time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)) {
+		t.Errorf("device = %+v", f.Device)
 	}
 	if f.Signals[1].Code.Known() || f.Signals[1].Data["x"] != 1.0 {
 		t.Errorf("unknown signal = %+v", f.Signals[1])
@@ -183,5 +199,196 @@ func TestTrackSendsDeviceSignalsAndDecodesUserFraud(t *testing.T) {
 	}
 	if FraudLevel("extreme").Known() || FraudSignalCode("fraud_new").Known() {
 		t.Error("unknown values reported as known")
+	}
+}
+
+func TestFraudChallengeAndAttest(t *testing.T) {
+	var bodies []map[string]any
+	nonce := strings.Repeat("n", 43)
+	for _, key := range []string{"sk_live_example", "pk_live_example"} {
+		bodies = nil
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if got := r.Header.Get("Authorization"); !strings.Contains(got, key) {
+				t.Errorf("Authorization = %q, want the %s key", got, key)
+			}
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			bodies = append(bodies, body)
+			switch {
+			case r.Method == "POST" && r.URL.Path == "/v1/fraud/challenge":
+				_, _ = io.WriteString(w, `{"nonce":"`+nonce+`","expiresAt":"2026-12-25T10:05:00.000Z"}`)
+			case r.Method == "POST" && r.URL.Path == "/v1/fraud/attest" && body["platform"] == "android":
+				_, _ = io.WriteString(w, `{"verdict":"passed","expiresAt":"2026-12-26T10:00:00.000Z"}`)
+			case r.Method == "POST" && r.URL.Path == "/v1/fraud/attest":
+				_, _ = io.WriteString(w, `{"verdict":"unknown","expiresAt":null}`)
+			default:
+				t.Errorf("got %s %s", r.Method, r.URL.Path)
+			}
+		}))
+		c := NewClient(key, WithBaseURL(srv.URL))
+		ctx := context.Background()
+
+		ch, err := c.Fraud.Challenge(ctx, &FraudChallengeParams{Platform: FraudPlatformAndroid, UserID: "u1", DeviceID: "d1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ch.Nonce != nonce || !ch.ExpiresAt.Equal(time.Date(2026, 12, 25, 10, 5, 0, 0, time.UTC)) {
+			t.Errorf("challenge = %+v", ch)
+		}
+		res, err := c.Fraud.Attest(ctx, &FraudAttestParams{Platform: FraudPlatformAndroid, UserID: "u1", DeviceID: "d1",
+			Nonce: ch.Nonce, Token: String("tok")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Verdict != FraudVerdictPassed || res.ExpiresAt == nil || !res.Verdict.Known() {
+			t.Errorf("attest = %+v", res)
+		}
+		ios, err := c.Fraud.Attest(ctx, &FraudAttestParams{Platform: FraudPlatformIOS, UserID: "u1", DeviceID: "d2",
+			Nonce: nonce, KeyID: String("a2V5"), Attestation: String("YXR0")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ios.Verdict != FraudVerdictUnknown || ios.ExpiresAt != nil {
+			t.Errorf("attest ios = %+v", ios)
+		}
+		want := []map[string]any{
+			{"platform": "android", "userId": "u1", "deviceId": "d1"},
+			{"platform": "android", "userId": "u1", "deviceId": "d1", "nonce": nonce, "token": "tok"},
+			{"platform": "ios", "userId": "u1", "deviceId": "d2", "nonce": nonce, "keyId": "a2V5", "attestation": "YXR0"},
+		}
+		if !reflect.DeepEqual(bodies, want) {
+			t.Errorf("bodies = %v, want %v", bodies, want)
+		}
+		srv.Close()
+	}
+
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) { t.Error("nil params were sent") })
+	if _, err := c.Fraud.Challenge(context.Background(), nil); err == nil {
+		t.Error("nil challenge params accepted")
+	}
+	if _, err := c.Fraud.Attest(context.Background(), nil); err == nil {
+		t.Error("nil attest params accepted")
+	}
+	if FraudVerdict("revoked").Known() {
+		t.Error("an unknown verdict reported as known")
+	}
+}
+
+func TestFraudAttestationErrors(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{
+		{402, CodePlanLimit},
+		{409, CodeAttestationOff},
+		{409, CodeAttestationNotConfigured},
+		{409, CodeAttestationKeyUnknown},
+		{400, CodeInvalidNonce},
+		{400, CodeInvalidAttestation},
+	} {
+		c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) { apiError(w, tc.status, tc.code, tc.code) })
+		_, err := c.Fraud.Challenge(context.Background(), &FraudChallengeParams{Platform: FraudPlatformIOS, UserID: "u1", DeviceID: "d1"})
+		var e *Error
+		if !errors.As(err, &e) || e.Status != tc.status || e.Code != tc.code {
+			t.Errorf("challenge %d %s: err = %v", tc.status, tc.code, err)
+		}
+		_, err = c.Fraud.Attest(context.Background(), &FraudAttestParams{Platform: FraudPlatformIOS, UserID: "u1",
+			DeviceID: "d1", Nonce: "n", KeyID: String("k"), Assertion: String("a")})
+		if !errors.As(err, &e) || e.Status != tc.status || e.Code != tc.code {
+			t.Errorf("attest %d %s: err = %v", tc.status, tc.code, err)
+		}
+	}
+}
+
+func TestTrackSendsTimeZone(t *testing.T) {
+	var body map[string]any
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = io.WriteString(w, `{"user":{"userId":"u1","fraud":{"passed":true,"device":{"platform":"ios","verdict":"passed",
+			"attestedAt":"2026-12-25T09:00:00.000Z","expiresAt":"2026-12-26T09:00:00.000Z"}}},"events":[],"geofences":[]}`)
+	})
+	res, err := c.Track(context.Background(), &TrackParams{UserID: "u1", Latitude: 1, Longitude: 2, TimeZone: String("Asia/Karachi")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body["timeZone"] != "Asia/Karachi" {
+		t.Errorf("body = %v", body)
+	}
+	if d := res.User.Fraud.Device; d == nil || d.Platform != FraudPlatformIOS || d.Verdict != FraudVerdictPassed {
+		t.Errorf("device = %+v", d)
+	}
+}
+
+func TestFraudAttestRetriesOnlyRateLimited(t *testing.T) {
+	params := &FraudAttestParams{Platform: FraudPlatformAndroid, UserID: "u1", DeviceID: "d1", Nonce: "n", Token: String("t")}
+	for _, first := range []int{503, 502, 504} {
+		calls := 0
+		c, waits := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls == 1 {
+				apiError(w, first, "unavailable", "down")
+				return
+			}
+			apiError(w, 400, CodeInvalidNonce, "nonce used")
+		})
+		_, err := c.Fraud.Attest(context.Background(), params)
+		var e *Error
+		if !errors.As(err, &e) || e.Status != first {
+			t.Errorf("%d: err = %v, want the %d", first, err, first)
+		}
+		if calls != 1 || len(*waits) != 0 {
+			t.Errorf("%d: %d calls, %d waits; want no retry", first, calls, len(*waits))
+		}
+	}
+
+	// A connection that drops before any response isn't retried either.
+	calls := 0
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			hj, _ := w.(http.Hijacker)
+			conn, _, _ := hj.Hijack()
+			_ = conn.Close()
+			return
+		}
+		apiError(w, 400, CodeInvalidNonce, "nonce used")
+	})
+	_, err := c.Fraud.Attest(context.Background(), params)
+	var e *Error
+	if !errors.As(err, &e) || e.Code != CodeNetworkError || calls != 1 {
+		t.Errorf("network error: err = %v, %d calls", err, calls)
+	}
+
+	// 429 rate_limited is retried.
+	calls = 0
+	c, waits := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.Header().Set("Retry-After", "1")
+			apiError(w, 429, CodeRateLimited, "slow down")
+			return
+		}
+		_, _ = io.WriteString(w, `{"verdict":"passed","expiresAt":null}`)
+	})
+	res, err := c.Fraud.Attest(context.Background(), params)
+	if err != nil || res.Verdict != FraudVerdictPassed || calls != 2 || len(*waits) != 1 {
+		t.Errorf("429: res = %+v, err = %v, %d calls, waits %v", res, err, calls, *waits)
+	}
+
+	// Challenge keeps the usual retries.
+	calls = 0
+	c, _ = newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			apiError(w, 503, "unavailable", "down")
+			return
+		}
+		_, _ = io.WriteString(w, `{"nonce":"n","expiresAt":"2026-12-25T10:05:00.000Z"}`)
+	})
+	if _, err := c.Fraud.Challenge(context.Background(), &FraudChallengeParams{Platform: FraudPlatformIOS, UserID: "u1",
+		DeviceID: "d1"}); err != nil || calls != 2 {
+		t.Errorf("challenge: err = %v, %d calls", err, calls)
 	}
 }

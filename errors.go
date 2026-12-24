@@ -18,6 +18,12 @@ const (
 	CodeNotFound             = "not_found"
 	CodeRateLimited          = "rate_limited"
 	CodeMonthlyQuotaExceeded = "monthly_quota_exceeded"
+	// Device attestation (Fraud.Challenge, Fraud.Attest).
+	CodeAttestationOff           = "attestation_off"            // 409: attestation is off in the project's fraud settings
+	CodeAttestationNotConfigured = "attestation_not_configured" // 409: the platform's app isn't set up
+	CodeInvalidNonce             = "invalid_nonce"              // 400: unknown, used, expired or someone else's; used up either way
+	CodeInvalidAttestation       = "invalid_attestation"        // 400: refused before any verdict; nothing stored
+	CodeAttestationKeyUnknown    = "attestation_key_unknown"    // 409: an assertion for a key this device didn't attest
 	// CodeNetworkError marks a request that got no HTTP response (connection failure, timeout of one
 	// attempt). Status is 0 and Unwrap returns the underlying error.
 	CodeNetworkError = "network_error"

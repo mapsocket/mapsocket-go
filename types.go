@@ -172,6 +172,10 @@ const (
 	FraudSignalIPProxy                             FraudSignalCode = "fraud_ip_proxy"
 	FraudSignalIPCountryMismatch                   FraudSignalCode = "fraud_ip_country_mismatch"
 	FraudSignalIPFar                               FraudSignalCode = "fraud_ip_far"
+	FraudSignalIntegrityFailed                     FraudSignalCode = "fraud_integrity_failed"
+	FraudSignalAttestationFailed                   FraudSignalCode = "fraud_attestation_failed"
+	FraudSignalNoAttestation                       FraudSignalCode = "fraud_no_attestation"
+	FraudSignalTimeZoneMismatch                    FraudSignalCode = "fraud_timezone_mismatch"
 )
 
 // Known reports whether c is one of the signal codes this SDK version knows.
@@ -182,7 +186,8 @@ func (c FraudSignalCode) Known() bool {
 		FraudSignalTeleportPattern, FraudSignalSpeedMismatch, FraudSignalTooRegular, FraudSignalStaticPrecision,
 		FraudSignalClockSkew, FraudSignalSharedDevice, FraudSignalCrowdedSpot, FraudSignalEmulator,
 		FraudSignalRooted, FraudSignalAutomation, FraudSignalIPTor, FraudSignalIPDatacenter, FraudSignalIPVPN,
-		FraudSignalIPProxy, FraudSignalIPCountryMismatch, FraudSignalIPFar:
+		FraudSignalIPProxy, FraudSignalIPCountryMismatch, FraudSignalIPFar, FraudSignalIntegrityFailed,
+		FraudSignalAttestationFailed, FraudSignalNoAttestation, FraudSignalTimeZoneMismatch:
 		return true
 	}
 	return false
@@ -360,6 +365,44 @@ type FraudNetwork struct {
 	Kinds   []string `json:"kinds"`   // network kinds the IP falls in, e.g. "tor" or "datacenter"
 }
 
+// FraudPlatform is the platform a device attests on.
+type FraudPlatform string
+
+// Attestation platforms.
+const (
+	FraudPlatformAndroid FraudPlatform = "android" // Play Integrity
+	FraudPlatformIOS     FraudPlatform = "ios"     // App Attest
+)
+
+// FraudVerdict is a device's attestation verdict. Unknown values from newer API versions decode as-is.
+type FraudVerdict string
+
+// Attestation verdicts. Only passed and failed are stored for the device; unknown (Google or Apple couldn't give
+// one, or an out-of-order iOS assertion) isn't.
+const (
+	FraudVerdictPassed  FraudVerdict = "passed"
+	FraudVerdictFailed  FraudVerdict = "failed"
+	FraudVerdictUnknown FraudVerdict = "unknown"
+)
+
+// Known reports whether v is one of the verdicts this SDK version knows.
+func (v FraudVerdict) Known() bool {
+	switch v {
+	case FraudVerdictPassed, FraudVerdictFailed, FraudVerdictUnknown:
+		return true
+	}
+	return false
+}
+
+// FraudDevice is the device's stored attestation verdict (Play Integrity on Android, App Attest on iOS). It's nil
+// when the device has none: attestation is off for the project, or the device never attested.
+type FraudDevice struct {
+	Platform   FraudPlatform `json:"platform"`
+	Verdict    FraudVerdict  `json:"verdict"`
+	AttestedAt Time          `json:"attestedAt"`
+	ExpiresAt  *Time         `json:"expiresAt"` // when the verdict stops counting; nil for unknown
+}
+
 // UserFraud is a tracked user's fraud state as of their last fix.
 type UserFraud struct {
 	Passed            bool     `json:"passed"`
@@ -378,6 +421,7 @@ type UserFraud struct {
 	Level            FraudLevel    `json:"level,omitempty"`
 	Signals          []FraudSignal `json:"signals,omitempty"` // what fired on the last fix
 	Network          *FraudNetwork `json:"network,omitempty"` // what the network signals learned about the IP
+	Device           *FraudDevice  `json:"device,omitempty"`  // the last fix's device and its attestation verdict
 	LastMockedAt     *Time         `json:"lastMockedAt,omitempty"`
 	LastJumpedAt     *Time         `json:"lastJumpedAt,omitempty"`
 	LastInaccurateAt *Time         `json:"lastInaccurateAt,omitempty"`
