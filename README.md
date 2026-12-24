@@ -107,8 +107,8 @@ returned as `Device` (`Platform`, `Verdict`, `AttestedAt`, `ExpiresAt`; nil when
 raises `fraud_integrity_failed` or `fraud_attestation_failed`. Both need a paid plan and attestation turned on and set
 up in the project's fraud settings, else 402 `CodePlanLimit`, 409 `CodeAttestationOff` or
 `CodeAttestationNotConfigured`. A nonce is single use and lasts 5 minutes: `Attest` answers 400 `CodeInvalidNonce`
-for a used or expired one (including when a retry follows an attempt that got through), and the fix is a new
-`Challenge`. Other errors: 400 `CodeInvalidAttestation`, 409 `CodeAttestationKeyUnknown` and 429 `rate_limited`
+for a used or expired one, and the fix is a new `Challenge`. For that reason `Attest` isn't retried after an error
+that may have reached the API (a network error, timeout or 5xx), only after 429 `rate_limited`. Other errors: 400 `CodeInvalidAttestation`, 409 `CodeAttestationKeyUnknown` and 429 `rate_limited`
 (10 challenges a minute per device).
 
 ## Options
@@ -131,7 +131,8 @@ so `errors.Is(err, context.Canceled)` works.
 
 The client retries on its own, up to 3 times with exponential backoff and jitter, but only on 429 `rate_limited`
 (waiting for `Retry-After` when the API sends it), 502, 503, 504 and network errors. Other 4xx errors, including
-429 `monthly_quota_exceeded`, are returned immediately.
+429 `monthly_quota_exceeded`, are returned immediately. `Fraud.Attest` isn't safe to send twice (its nonce is single
+use), so it's retried only after 429 `rate_limited`.
 
 ## Webhooks
 

@@ -138,6 +138,16 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 // do sends a request to /v1+path and decodes a JSON response into out (if non-nil). It returns the final HTTP
 // status. Retryable failures are retried per the SDK spec.
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any) (int, error) {
+	return c.send(ctx, method, path, query, body, out, false)
+}
+
+// doUnsafe is do for a request that isn't safe to send twice: it's retried only after 429 rate_limited (the API
+// turned it away before doing anything), never after a network error or 5xx that may have reached the API.
+func (c *Client) doUnsafe(ctx context.Context, method, path string, query url.Values, body, out any) (int, error) {
+	return c.send(ctx, method, path, query, body, out, true)
+}
+
+func (c *Client) send(ctx context.Context, method, path string, query url.Values, body, out any, unsafe bool) (int, error) {
 	if ctx == nil {
 		return 0, errors.New("mapsocket: nil context")
 	}
@@ -168,7 +178,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		wait, retry := c.retryable(err, attempt)
+		wait, retry := c.retryable(err, attempt, unsafe)
 		if !retry {
 			return status, err
 		}
@@ -178,8 +188,9 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 }
 
-// retryable reports whether err should be retried after this attempt, and after how long.
-func (c *Client) retryable(err error, attempt int) (time.Duration, bool) {
+// retryable reports whether err should be retried after this attempt, and after how long. With unsafe, only
+// 429 rate_limited is.
+func (c *Client) retryable(err error, attempt int, unsafe bool) (time.Duration, bool) {
 	if attempt >= c.maxRetries {
 		return 0, false
 	}
@@ -188,6 +199,8 @@ func (c *Client) retryable(err error, attempt int) (time.Duration, bool) {
 		return 0, false
 	}
 	switch {
+	case unsafe && !(e.Status == http.StatusTooManyRequests && e.Code == CodeRateLimited):
+		return 0, false
 	case e.Status == 0 && e.Code == CodeNetworkError:
 	case e.Status == http.StatusTooManyRequests && (e.Code == CodeRateLimited || e.Code == ""):
 	case e.Status == http.StatusBadGateway, e.Status == http.StatusServiceUnavailable, e.Status == http.StatusGatewayTimeout:

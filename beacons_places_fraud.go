@@ -378,12 +378,15 @@ type FraudAttestResult struct {
 //
 // Errors (as *Error): CodeAttestationOff, CodeAttestationNotConfigured or CodeAttestationKeyUnknown (409);
 // CodeInvalidNonce (400; the nonce is used up either way, so get a new one) or CodeInvalidAttestation (400).
+//
+// Attest is retried only after 429 rate_limited, never after a network error or 5xx that may have reached the
+// API: the nonce is single use, so the retry would only get CodeInvalidNonce in place of the verdict.
 func (s *FraudService) Attest(ctx context.Context, params *FraudAttestParams) (*FraudAttestResult, error) {
 	if params == nil {
 		return nil, errors.New("mapsocket: Fraud.Attest needs params")
 	}
 	var out FraudAttestResult
-	if _, err := s.c.do(ctx, "POST", "/fraud/attest", nil, params, &out); err != nil {
+	if _, err := s.c.doUnsafe(ctx, "POST", "/fraud/attest", nil, params, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
