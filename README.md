@@ -91,8 +91,9 @@ SDK doesn't know yet decode as they are, and `Known()` tells them apart. `Fraud.
 which has the fields of `TrackParams` with `UserID` optional: convert one with `mapsocket.FraudCheckParams(p)`.
 
 Set `IP` on `TrackParams` (and so on `FraudCheckParams`) to the end user's IP so the network signals (Tor, datacenter,
-IP country) run on their address rather than your server's. Without it, those signals are skipped. MapSocket keeps
-only facts derived from the IP, never the address.
+IP country) run on their address rather than your server's. Without it, those signals are skipped. They run on paid
+plans once the project turns on network signals in its fraud settings. MapSocket keeps only facts derived from the
+IP (returned as `Network`), never the address.
 
 ## Options
 
