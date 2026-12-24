@@ -350,6 +350,16 @@ type FraudSignalRecord struct {
 	CreatedAt Time            `json:"createdAt"`
 }
 
+// FraudNetwork is what the network fraud signals learned about the end user's IP. The address itself is never
+// stored or returned. It's nil when the signals didn't run: the project hasn't turned them on, the plan doesn't
+// include them, there was no usable IP, or the address is private or reserved.
+type FraudNetwork struct {
+	Country *string  `json:"country"` // ISO 3166-1 alpha-2, if known
+	ASN     *int     `json:"asn"`     // autonomous system number, if known
+	ASNOrg  *string  `json:"asnOrg"`  // the organisation the AS belongs to, if known
+	Kinds   []string `json:"kinds"`   // network kinds the IP falls in, e.g. "tor" or "datacenter"
+}
+
 // UserFraud is a tracked user's fraud state as of their last fix.
 type UserFraud struct {
 	Passed            bool     `json:"passed"`
@@ -367,6 +377,7 @@ type UserFraud struct {
 	Score            *int          `json:"score,omitempty"`
 	Level            FraudLevel    `json:"level,omitempty"`
 	Signals          []FraudSignal `json:"signals,omitempty"` // what fired on the last fix
+	Network          *FraudNetwork `json:"network,omitempty"` // what the network signals learned about the IP
 	LastMockedAt     *Time         `json:"lastMockedAt,omitempty"`
 	LastJumpedAt     *Time         `json:"lastJumpedAt,omitempty"`
 	LastInaccurateAt *Time         `json:"lastInaccurateAt,omitempty"`
