@@ -19,7 +19,9 @@ type BeaconSighting struct {
 }
 
 // TrackParams is one location update. UserID, Latitude and Longitude are required. Speed, Course, Emulator,
-// Rooted and Webdriver are what the device reports; they only add to the user's fraud score.
+// Rooted and Webdriver are what the device reports; they only add to the user's fraud score. IP is the end user's
+// IP address for the network signals (Tor, datacenter, IP country): send it from your server, where the connecting
+// IP is your own. MapSocket keeps only facts derived from it, never the address.
 type TrackParams struct {
 	UserID      string           `json:"userId"`
 	Latitude    float64          `json:"latitude"`
@@ -40,6 +42,7 @@ type TrackParams struct {
 	Emulator    *bool            `json:"emulator,omitempty"`  // the app runs on an emulator or simulator
 	Rooted      *bool            `json:"rooted,omitempty"`    // the device is rooted or jailbroken (best effort)
 	Webdriver   *bool            `json:"webdriver,omitempty"` // the browser is driven by automation
+	IP          *string          `json:"ip,omitempty"`        // the end user's IPv4 or IPv6 address
 	Beacons     []BeaconSighting `json:"beacons,omitempty"`   // up to 50
 	RecordedAt  *time.Time       `json:"recordedAt,omitempty"`
 	UpdatedAt   *time.Time       `json:"updatedAt,omitempty"`

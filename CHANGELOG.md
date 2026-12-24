@@ -3,6 +3,17 @@
 All notable changes to the MapSocket Go SDK are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-24
+
+### Added
+
+- `UserFraud.Network` and `FraudCheck.Network` (type `FraudNetwork`): the IP's country, ASN, AS organisation and
+  network kinds, or nil when the network signals didn't run. The address itself is never returned.
+- `TrackParams.IP` (and so `FraudCheckParams.IP`): the end user's IP for the network fraud signals, sent from your
+  server.
+- `FraudSignalCode` constants for the network codes: `FraudSignalIPTor`, `FraudSignalIPDatacenter`,
+  `FraudSignalIPVPN`, `FraudSignalIPProxy`, `FraudSignalIPCountryMismatch` and `FraudSignalIPFar`.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

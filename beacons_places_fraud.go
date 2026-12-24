@@ -248,6 +248,8 @@ type FraudCheck struct {
 	WouldSuppressEvents bool `json:"wouldSuppressEvents"`
 	// WouldBlock: a fraud rule would block the user with this fix.
 	WouldBlock bool `json:"wouldBlock"`
+	// Network is what the network signals learned about the IP, or nil.
+	Network *FraudNetwork `json:"network,omitempty"`
 }
 
 // FraudCheckResult is Fraud.Check's answer: the score and the country at the fix (nil if none).

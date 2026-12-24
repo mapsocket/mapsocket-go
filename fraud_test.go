@@ -31,13 +31,13 @@ func TestFraudCheckSendsAFixAndDecodesTheScore(t *testing.T) {
 	recorded := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 	res, err := c.Fraud.Check(context.Background(), &FraudCheckParams{
 		Latitude: 38.7, Longitude: -9.1, Accuracy: Float64(5), Speed: Float64(1.5), Course: Float64(270),
-		Emulator: Bool(false), Rooted: Bool(false), Webdriver: Bool(true), RecordedAt: &recorded,
+		Emulator: Bool(false), Rooted: Bool(false), Webdriver: Bool(true), IP: String("203.0.113.7"), RecordedAt: &recorded,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]any{"latitude": 38.7, "longitude": -9.1, "accuracy": 5.0, "speed": 1.5, "course": 270.0,
-		"emulator": false, "rooted": false, "webdriver": true, "recordedAt": "2026-12-20T10:00:00Z"}
+		"emulator": false, "rooted": false, "webdriver": true, "ip": "203.0.113.7", "recordedAt": "2026-12-20T10:00:00Z"}
 	if !reflect.DeepEqual(bodies[0], want) {
 		t.Errorf("body = %v, want %v (no userId when empty)", bodies[0], want)
 	}
@@ -45,6 +45,9 @@ func TestFraudCheckSendsAFixAndDecodesTheScore(t *testing.T) {
 	if f.Passed || f.Score != 85 || f.Level != FraudLevelHigh || !f.WouldSuppressEvents || !f.WouldBlock ||
 		len(f.Signals) != 2 || f.Signals[0].Code != FraudSignalAutomation || f.Signals[0].Weight != 40 {
 		t.Errorf("fraud = %+v", f)
+	}
+	if !FraudSignalIPTor.Known() || !FraudSignalIPFar.Known() {
+		t.Error("network signal codes should be known")
 	}
 	if f.Signals[1].Code.Known() || f.Signals[1].Data["x"] != 1.0 {
 		t.Errorf("unknown signal = %+v", f.Signals[1])
