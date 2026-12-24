@@ -166,6 +166,12 @@ const (
 	FraudSignalEmulator                            FraudSignalCode = "fraud_emulator"
 	FraudSignalRooted                              FraudSignalCode = "fraud_rooted"
 	FraudSignalAutomation                          FraudSignalCode = "fraud_automation"
+	FraudSignalIPTor                               FraudSignalCode = "fraud_ip_tor"
+	FraudSignalIPDatacenter                        FraudSignalCode = "fraud_ip_datacenter"
+	FraudSignalIPVPN                               FraudSignalCode = "fraud_ip_vpn"
+	FraudSignalIPProxy                             FraudSignalCode = "fraud_ip_proxy"
+	FraudSignalIPCountryMismatch                   FraudSignalCode = "fraud_ip_country_mismatch"
+	FraudSignalIPFar                               FraudSignalCode = "fraud_ip_far"
 )
 
 // Known reports whether c is one of the signal codes this SDK version knows.
@@ -175,7 +181,8 @@ func (c FraudSignalCode) Known() bool {
 		FraudSignalInaccurateExceededAccuracyThreshold, FraudSignalCountryNotAllowed, FraudSignalUserBlocked,
 		FraudSignalTeleportPattern, FraudSignalSpeedMismatch, FraudSignalTooRegular, FraudSignalStaticPrecision,
 		FraudSignalClockSkew, FraudSignalSharedDevice, FraudSignalCrowdedSpot, FraudSignalEmulator,
-		FraudSignalRooted, FraudSignalAutomation:
+		FraudSignalRooted, FraudSignalAutomation, FraudSignalIPTor, FraudSignalIPDatacenter, FraudSignalIPVPN,
+		FraudSignalIPProxy, FraudSignalIPCountryMismatch, FraudSignalIPFar:
 		return true
 	}
 	return false

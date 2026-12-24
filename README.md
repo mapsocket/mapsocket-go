@@ -90,6 +90,10 @@ Every method takes a `context.Context` first. Optional fields are pointers; `map
 SDK doesn't know yet decode as they are, and `Known()` tells them apart. `Fraud.Check` takes a `FraudCheckParams`,
 which has the fields of `TrackParams` with `UserID` optional: convert one with `mapsocket.FraudCheckParams(p)`.
 
+Set `IP` on `TrackParams` (and so on `FraudCheckParams`) to the end user's IP so the network signals (Tor, datacenter,
+IP country) run on their address rather than your server's. Without it, those signals are skipped. MapSocket keeps
+only facts derived from the IP, never the address.
+
 ## Options
 
 ```go
