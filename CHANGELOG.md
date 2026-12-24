@@ -3,6 +3,22 @@
 All notable changes to the MapSocket Go SDK are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `Fraud.Challenge` (`POST /v1/fraud/challenge`) and `Fraud.Attest` (`POST /v1/fraud/attest`): relay device
+  attestation (Play Integrity, App Attest) for your own app through your server, with either key. The mobile SDKs
+  normally do this themselves. New types `FraudChallengeParams`, `FraudChallenge`, `FraudAttestParams`,
+  `FraudAttestResult`, `FraudPlatform` and `FraudVerdict` (with `Known()`).
+- `UserFraud.Device` and `FraudCheck.Device` (type `FraudDevice`): the device's platform, attestation verdict,
+  `AttestedAt` and `ExpiresAt`, or nil.
+- `TrackParams.TimeZone` (and so `FraudCheckParams.TimeZone`): the device's IANA time zone.
+- `FraudSignalCode` constants `FraudSignalIntegrityFailed`, `FraudSignalAttestationFailed`,
+  `FraudSignalNoAttestation` and `FraudSignalTimeZoneMismatch`.
+- Error codes `CodeAttestationOff`, `CodeAttestationNotConfigured`, `CodeInvalidNonce`, `CodeInvalidAttestation`
+  and `CodeAttestationKeyUnknown`.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

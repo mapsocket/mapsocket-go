@@ -159,7 +159,7 @@ func (s *PlacesService) Delete(ctx context.Context, id string) error {
 /* ---------- fraud ---------- */
 
 // FraudService is client.Fraud: score fixes, read users' fraud state and signals, block and unblock users.
-// Needs a secret key.
+// Needs a secret key, except Challenge and Attest (device attestation relay), which take either key.
 type FraudService struct{ c *Client }
 
 // FraudBlock blocks one user. Duration 0 blocks until unblocked.
@@ -250,6 +250,8 @@ type FraudCheck struct {
 	WouldBlock bool `json:"wouldBlock"`
 	// Network is what the network signals learned about the IP, or nil.
 	Network *FraudNetwork `json:"network,omitempty"`
+	// Device is the device's attestation verdict, or nil.
+	Device *FraudDevice `json:"device,omitempty"`
 }
 
 // FraudCheckResult is Fraud.Check's answer: the score and the country at the fix (nil if none).
@@ -313,4 +315,76 @@ func (s *FraudService) ListSignals(ctx context.Context, params *FraudSignalListP
 		return nil, err
 	}
 	return out.Signals, nil
+}
+
+// FraudChallengeParams names the device for Fraud.Challenge. All fields are required.
+type FraudChallengeParams struct {
+	Platform FraudPlatform `json:"platform"`
+	UserID   string        `json:"userId"`
+	DeviceID string        `json:"deviceId"`
+}
+
+// FraudChallenge is a single-use nonce for one attestation, bound to the project, user, device and platform.
+type FraudChallenge struct {
+	// Nonce is 43 URL-safe base64 characters. Android: the Play Integrity request's nonce. iOS: the client data.
+	Nonce     string `json:"nonce"`
+	ExpiresAt Time   `json:"expiresAt"` // five minutes after it was issued
+}
+
+// Challenge returns a single-use nonce, valid 5 minutes, for one attestation by this user's device:
+// POST /v1/fraud/challenge. Paid plans; either key; not an API call. At most 10 a minute per device
+// (429 rate_limited).
+//
+// Attestation normally runs inside the MapSocket mobile SDKs; Challenge and Attest are for relaying it through
+// your server for your own app.
+func (s *FraudService) Challenge(ctx context.Context, params *FraudChallengeParams) (*FraudChallenge, error) {
+	if params == nil {
+		return nil, errors.New("mapsocket: Fraud.Challenge needs params")
+	}
+	var out FraudChallenge
+	if _, err := s.c.do(ctx, "POST", "/fraud/challenge", nil, params, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// FraudAttestParams is what the device produced with a Fraud.Challenge nonce. Platform, UserID, DeviceID and
+// Nonce are required, then:
+//   - Android: Token, from IntegrityManager.requestIntegrityToken (classic request).
+//   - iOS, a key's first time: KeyID (from DCAppAttestService.generateKey) and Attestation (attestKey's object),
+//     both base64.
+//   - iOS, later: KeyID and Assertion (generateAssertion's object, base64).
+//
+// On iOS the clientDataHash is SHA-256 of the nonce's UTF-8 bytes.
+type FraudAttestParams struct {
+	Platform    FraudPlatform `json:"platform"`
+	UserID      string        `json:"userId"`
+	DeviceID    string        `json:"deviceId"`
+	Nonce       string        `json:"nonce"`
+	Token       *string       `json:"token,omitempty"`
+	KeyID       *string       `json:"keyId,omitempty"`
+	Attestation *string       `json:"attestation,omitempty"`
+	Assertion   *string       `json:"assertion,omitempty"`
+}
+
+// FraudAttestResult is the verdict for the device.
+type FraudAttestResult struct {
+	Verdict   FraudVerdict `json:"verdict"`
+	ExpiresAt *Time        `json:"expiresAt"` // when the verdict stops counting; nil for unknown
+}
+
+// Attest checks what the device produced with a Challenge nonce and stores its verdict, which the integrity
+// signals then use: POST /v1/fraud/attest. Paid plans; either key; not an API call.
+//
+// Errors (as *Error): CodeAttestationOff, CodeAttestationNotConfigured or CodeAttestationKeyUnknown (409);
+// CodeInvalidNonce (400; the nonce is used up either way, so get a new one) or CodeInvalidAttestation (400).
+func (s *FraudService) Attest(ctx context.Context, params *FraudAttestParams) (*FraudAttestResult, error) {
+	if params == nil {
+		return nil, errors.New("mapsocket: Fraud.Attest needs params")
+	}
+	var out FraudAttestResult
+	if _, err := s.c.do(ctx, "POST", "/fraud/attest", nil, params, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

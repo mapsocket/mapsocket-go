@@ -100,8 +100,8 @@ func WithMaxRetries(n int) Option {
 }
 
 // NewClient returns a client authenticated with key. Server code should use a secret key (sk_live_…); a
-// publishable key (pk_live_…) only works for Track, Context, SearchPlaces, Elevation, geofence checks and
-// trip create/update.
+// publishable key (pk_live_…) only works for Track, Context, SearchPlaces, Elevation, geofence checks,
+// trip create/update, and Fraud.Challenge and Fraud.Attest.
 func NewClient(key string, opts ...Option) *Client {
 	c := &Client{
 		key:        key,
