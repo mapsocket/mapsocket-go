@@ -22,8 +22,8 @@ type BeaconSighting struct {
 // Rooted and Webdriver are what the device reports; they only add to the user's fraud score. IP is the end user's
 // IP address for the network signals (Tor, datacenter, IP country): send it from your server, where the connecting
 // IP is your own. MapSocket keeps only facts derived from it, never the address. TimeZone is the device's IANA
-// time zone (e.g. "Europe/Lisbon", at most 64 characters) for the time-zone signal; the API refuses an unknown
-// name (400 invalid_input).
+// time zone (e.g. "Europe/Lisbon", at most 64 characters) for the time-zone signal. A name the API doesn't know
+// is ignored (no signal); one over 64 characters is refused (400 invalid_input).
 type TrackParams struct {
 	UserID      string           `json:"userId"`
 	Latitude    float64          `json:"latitude"`
