@@ -18,7 +18,8 @@ type BeaconSighting struct {
 	Instance string     `json:"instance,omitempty"`
 }
 
-// TrackParams is one location update. UserID, Latitude and Longitude are required.
+// TrackParams is one location update. UserID, Latitude and Longitude are required. Speed, Course, Emulator,
+// Rooted and Webdriver are what the device reports; they only add to the user's fraud score.
 type TrackParams struct {
 	UserID      string           `json:"userId"`
 	Latitude    float64          `json:"latitude"`
@@ -34,7 +35,12 @@ type TrackParams struct {
 	DeviceMake  *string          `json:"deviceMake,omitempty"`
 	DeviceModel *string          `json:"deviceModel,omitempty"`
 	Mocked      *bool            `json:"mocked,omitempty"`
-	Beacons     []BeaconSighting `json:"beacons,omitempty"` // up to 50
+	Speed       *float64         `json:"speed,omitempty"`     // m/s, as the device reports it
+	Course      *float64         `json:"course,omitempty"`    // degrees from true north, as the device reports it
+	Emulator    *bool            `json:"emulator,omitempty"`  // the app runs on an emulator or simulator
+	Rooted      *bool            `json:"rooted,omitempty"`    // the device is rooted or jailbroken (best effort)
+	Webdriver   *bool            `json:"webdriver,omitempty"` // the browser is driven by automation
+	Beacons     []BeaconSighting `json:"beacons,omitempty"`   // up to 50
 	RecordedAt  *time.Time       `json:"recordedAt,omitempty"`
 	UpdatedAt   *time.Time       `json:"updatedAt,omitempty"`
 }

@@ -3,6 +3,28 @@
 All notable changes to the MapSocket Go SDK are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `Fraud.Check` (`POST /v1/fraud/check`, paid plans): score a fix the way `Track` would, without storing it.
+  `FraudCheckParams` has the fields of `TrackParams` with `UserID` optional; the result has the score, level,
+  signals, `WouldSuppressEvents`, `WouldBlock` and the country.
+- `Fraud.GetUser` (`GET /v1/fraud/users/{userId}`): a user's fraud state and latest signals.
+- `Fraud.ListSignals` (`GET /v1/fraud/signals`): signal history, newest first, filtered by user, code and time,
+  paged with `Before`.
+- `TrackParams` fields `Speed` (m/s), `Course` (degrees), `Emulator`, `Rooted` and `Webdriver`.
+- `UserFraud` gains `Score`, `Level`, `Signals` and `BlockDescription`. New types `FraudSignal`,
+  `FraudSignalRecord`, `FraudCheck`, `FraudCheckResult`, `FraudUserResult`, `FraudSignalListParams`, and
+  `FraudLevel` and `FraudSignalCode` with constants and `Known()`; unknown values decode as they are.
+- Event types `EventUserFailedFraudCheck` (`user.failed_fraud_check`) and `EventUserBlocked` (`user.blocked`).
+
+### Fixed
+
+- A path segment of `.` or `..` (a geofence tag, a user id...) is refused with an `*Error` with code
+  `invalid_request` before any request is sent. URLs resolve these, escaped or not, so the request could reach a
+  different endpoint.
+
 ## [0.1.0] - 2026-12-11
 
 ### Added

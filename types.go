@@ -109,6 +109,8 @@ const (
 	EventUserArrivedAtTripDestination      EventType = "user.arrived_at_trip_destination"
 	EventUserArrivedAtWrongTripDestination EventType = "user.arrived_at_wrong_trip_destination"
 	EventUserStoppedTrip                   EventType = "user.stopped_trip"
+	EventUserFailedFraudCheck              EventType = "user.failed_fraud_check"
+	EventUserBlocked                       EventType = "user.blocked"
 )
 
 // Known reports whether t is one of the event types this SDK version knows.
@@ -118,7 +120,62 @@ func (t EventType) Known() bool {
 		EventUserExitedPlace, EventUserEnteredRegionCountry, EventUserExitedRegionCountry, EventUserEnteredRegionState,
 		EventUserExitedRegionState, EventUserEnteredBeacon, EventUserExitedBeacon, EventUserStartedTrip,
 		EventUserUpdatedTrip, EventUserApproachingTripDestination, EventUserArrivedAtTripDestination,
-		EventUserArrivedAtWrongTripDestination, EventUserStoppedTrip:
+		EventUserArrivedAtWrongTripDestination, EventUserStoppedTrip, EventUserFailedFraudCheck, EventUserBlocked:
+		return true
+	}
+	return false
+}
+
+// FraudLevel is a fraud risk level. Unknown values from newer API versions decode as-is.
+type FraudLevel string
+
+// Fraud levels: low under 30, medium from 30, high from 70 by default (projects can move both lines).
+const (
+	FraudLevelLow    FraudLevel = "low"
+	FraudLevelMedium FraudLevel = "medium"
+	FraudLevelHigh   FraudLevel = "high"
+)
+
+// Known reports whether l is one of the levels this SDK version knows.
+func (l FraudLevel) Known() bool {
+	switch l {
+	case FraudLevelLow, FraudLevelMedium, FraudLevelHigh:
+		return true
+	}
+	return false
+}
+
+// FraudSignalCode is a fraud signal code. Unknown values from newer API versions decode as-is.
+type FraudSignalCode string
+
+// Fraud signal codes.
+const (
+	FraudSignalJumpedSingleDevice                  FraudSignalCode = "fraud_jumped_single_device"
+	FraudSignalJumpedMultipleDevices               FraudSignalCode = "fraud_jumped_multiple_devices"
+	FraudSignalMockedFromMockProvider              FraudSignalCode = "fraud_mocked_from_mock_provider"
+	FraudSignalInaccurateExceededAccuracyThreshold FraudSignalCode = "fraud_inaccurate_exceeded_accuracy_threshold"
+	FraudSignalCountryNotAllowed                   FraudSignalCode = "country_not_allowed"
+	FraudSignalUserBlocked                         FraudSignalCode = "user_blocked"
+	FraudSignalTeleportPattern                     FraudSignalCode = "fraud_teleport_pattern"
+	FraudSignalSpeedMismatch                       FraudSignalCode = "fraud_speed_mismatch"
+	FraudSignalTooRegular                          FraudSignalCode = "fraud_too_regular"
+	FraudSignalStaticPrecision                     FraudSignalCode = "fraud_static_precision"
+	FraudSignalClockSkew                           FraudSignalCode = "fraud_clock_skew"
+	FraudSignalSharedDevice                        FraudSignalCode = "fraud_shared_device"
+	FraudSignalCrowdedSpot                         FraudSignalCode = "fraud_crowded_spot"
+	FraudSignalEmulator                            FraudSignalCode = "fraud_emulator"
+	FraudSignalRooted                              FraudSignalCode = "fraud_rooted"
+	FraudSignalAutomation                          FraudSignalCode = "fraud_automation"
+)
+
+// Known reports whether c is one of the signal codes this SDK version knows.
+func (c FraudSignalCode) Known() bool {
+	switch c {
+	case FraudSignalJumpedSingleDevice, FraudSignalJumpedMultipleDevices, FraudSignalMockedFromMockProvider,
+		FraudSignalInaccurateExceededAccuracyThreshold, FraudSignalCountryNotAllowed, FraudSignalUserBlocked,
+		FraudSignalTeleportPattern, FraudSignalSpeedMismatch, FraudSignalTooRegular, FraudSignalStaticPrecision,
+		FraudSignalClockSkew, FraudSignalSharedDevice, FraudSignalCrowdedSpot, FraudSignalEmulator,
+		FraudSignalRooted, FraudSignalAutomation:
 		return true
 	}
 	return false
@@ -268,20 +325,44 @@ type Geofence struct {
 	Distance *float64 `json:"distance,omitempty"`
 }
 
-// UserFraud is a tracked user's fraud state.
+// FraudSignal is a signal that fired on a fix.
+type FraudSignal struct {
+	Code   FraudSignalCode `json:"code"`
+	Weight int             `json:"weight"`         // what it added to the score
+	Data   map[string]any  `json:"data,omitempty"` // what the check saw, e.g. {"speedKmh": 4200}
+}
+
+// FraudSignalRecord is a signal kept in a user's history (Fraud.ListSignals, Fraud.GetUser).
+type FraudSignalRecord struct {
+	ID        string          `json:"id"` // pass as FraudSignalListParams.Before for the next (older) page
+	UserID    string          `json:"userId"`
+	DeviceID  *string         `json:"deviceId,omitempty"`
+	Code      FraudSignalCode `json:"code"`
+	Weight    int             `json:"weight"`
+	Data      map[string]any  `json:"data,omitempty"`
+	CreatedAt Time            `json:"createdAt"`
+}
+
+// UserFraud is a tracked user's fraud state as of their last fix.
 type UserFraud struct {
 	Passed            bool     `json:"passed"`
 	Bypassed          bool     `json:"bypassed"`
 	Blocked           bool     `json:"blocked"`
 	BlockedUntil      *Time    `json:"blockedUntil,omitempty"`
+	BlockDescription  *string  `json:"blockDescription,omitempty"` // the note given when the user was blocked
 	Mocked            bool     `json:"mocked"`
 	Jumped            bool     `json:"jumped"`
 	Inaccurate        bool     `json:"inaccurate"`
 	CountryNotAllowed bool     `json:"countryNotAllowed"`
 	FailureReasons    []string `json:"failureReasons,omitempty"`
-	LastMockedAt      *Time    `json:"lastMockedAt,omitempty"`
-	LastJumpedAt      *Time    `json:"lastJumpedAt,omitempty"`
-	LastInaccurateAt  *Time    `json:"lastInaccurateAt,omitempty"`
+	// Score is the last fix's risk score: its signals' weights added up, at most 100. Nil before the user's
+	// first scored fix.
+	Score            *int          `json:"score,omitempty"`
+	Level            FraudLevel    `json:"level,omitempty"`
+	Signals          []FraudSignal `json:"signals,omitempty"` // what fired on the last fix
+	LastMockedAt     *Time         `json:"lastMockedAt,omitempty"`
+	LastJumpedAt     *Time         `json:"lastJumpedAt,omitempty"`
+	LastInaccurateAt *Time         `json:"lastInaccurateAt,omitempty"`
 }
 
 // TrackedUser is a person or device you track, as of its last location.

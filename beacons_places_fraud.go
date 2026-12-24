@@ -158,7 +158,8 @@ func (s *PlacesService) Delete(ctx context.Context, id string) error {
 
 /* ---------- fraud ---------- */
 
-// FraudService is client.Fraud. Needs a secret key.
+// FraudService is client.Fraud: score fixes, read users' fraud state and signals, block and unblock users.
+// Needs a secret key.
 type FraudService struct{ c *Client }
 
 // FraudBlock blocks one user. Duration 0 blocks until unblocked.
@@ -209,4 +210,105 @@ func (s *FraudService) Unblock(ctx context.Context, userIDs ...string) (int, err
 		return 0, err
 	}
 	return out.Unblocked, nil
+}
+
+// FraudCheckParams is a fix for Fraud.Check: the same fields as TrackParams, and UserID is optional (without it
+// only the fix itself is scored). Convert a TrackParams with FraudCheckParams(trackParams).
+type FraudCheckParams TrackParams
+
+// MarshalJSON leaves userId out when UserID is empty.
+func (p FraudCheckParams) MarshalJSON() ([]byte, error) {
+	b, err := json.Marshal(TrackParams(p))
+	if err != nil || p.UserID != "" {
+		return b, err
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	delete(m, "userId")
+	return json.Marshal(m)
+}
+
+// FraudCheck is how a fix would score. Nothing is stored and the user doesn't change.
+type FraudCheck struct {
+	Passed            bool          `json:"passed"`
+	Score             int           `json:"score"`
+	Level             FraudLevel    `json:"level"`
+	Signals           []FraudSignal `json:"signals"`
+	FailureReasons    []string      `json:"failureReasons"`
+	Blocked           bool          `json:"blocked"`
+	Bypassed          bool          `json:"bypassed"`
+	Mocked            bool          `json:"mocked"`
+	Jumped            bool          `json:"jumped"`
+	Inaccurate        bool          `json:"inaccurate"`
+	CountryNotAllowed bool          `json:"countryNotAllowed"`
+	// WouldSuppressEvents: a fraud rule would make this fix location-only (no geofence, place, region or
+	// beacon events).
+	WouldSuppressEvents bool `json:"wouldSuppressEvents"`
+	// WouldBlock: a fraud rule would block the user with this fix.
+	WouldBlock bool `json:"wouldBlock"`
+}
+
+// FraudCheckResult is Fraud.Check's answer: the score and the country at the fix (nil if none).
+type FraudCheckResult struct {
+	Fraud   FraudCheck `json:"fraud"`
+	Country *RegionRef `json:"country"`
+}
+
+// Check scores a fix the way Track would, without storing it or changing the user: POST /v1/fraud/check.
+// With a UserID, the user's recent fixes and block state count. Paid plans; counts as an API call.
+func (s *FraudService) Check(ctx context.Context, params *FraudCheckParams) (*FraudCheckResult, error) {
+	if params == nil {
+		return nil, errors.New("mapsocket: Fraud.Check needs params")
+	}
+	var out FraudCheckResult
+	if _, err := s.c.do(ctx, "POST", "/fraud/check", nil, params, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// FraudUserResult is a user's current fraud state and their latest signals (up to 50, newest first).
+type FraudUserResult struct {
+	UserID  string              `json:"userId"`
+	Fraud   UserFraud           `json:"fraud"`
+	Signals []FraudSignalRecord `json:"signals"`
+}
+
+// GetUser returns a user's fraud state and latest signals: GET /v1/fraud/users/{userId}.
+func (s *FraudService) GetUser(ctx context.Context, userID string) (*FraudUserResult, error) {
+	var out FraudUserResult
+	if _, err := s.c.do(ctx, "GET", "/fraud/users/"+esc(userID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// FraudSignalListParams filters Fraud.ListSignals. Zero values are not sent.
+type FraudSignalListParams struct {
+	UserID string
+	Code   FraudSignalCode
+	Since  time.Time // only signals from then on
+	Before string    // a signal ID from the previous page: only older signals
+	Limit  int       // 1 to 100, default 50
+}
+
+// ListSignals returns the fraud signals that fired, newest first: GET /v1/fraud/signals.
+func (s *FraudService) ListSignals(ctx context.Context, params *FraudSignalListParams) ([]FraudSignalRecord, error) {
+	q := query{}
+	if p := params; p != nil {
+		q.str("userId", p.UserID)
+		q.str("code", string(p.Code))
+		q.time("since", p.Since)
+		q.str("before", p.Before)
+		q.int("limit", p.Limit)
+	}
+	var out struct {
+		Signals []FraudSignalRecord `json:"signals"`
+	}
+	if _, err := s.c.do(ctx, "GET", "/fraud/signals", url.Values(q), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Signals, nil
 }

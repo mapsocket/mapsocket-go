@@ -148,6 +148,13 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 			return 0, fmt.Errorf("mapsocket: encoding request body: %w", err)
 		}
 	}
+	for _, seg := range strings.Split(path, "/") {
+		// Escaped values never contain "/", so a "." or ".." segment came from one: URLs resolve those, and the
+		// request would reach a different endpoint.
+		if seg == "." || seg == ".." {
+			return 0, &Error{Code: CodeInvalidRequest, Message: fmt.Sprintf("%q can't be used in a URL path", seg)}
+		}
+	}
 	u := c.baseURL + "/v1" + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
