@@ -307,7 +307,7 @@ events, err := client.Events.List(ctx, &mapsocket.EventListParams{TripID: res.Tr
 Your own project and task ids, 1–128 characters each, both or neither, on a geofence or a trip. Each pair can have one
 geofence, and one active trip: a pair another geofence has, or starting another user's trip for it while one is still
 active, is a 409 `CodeTaskTaken` (completed, canceled and expired trips don't count). On a trip they're secret key
-only (a publishable key gets 403 `CodeSecretKeyRequired`). `Geofence` and `Trip` have them (nil when not set); events
+only (a publishable key gets 403 `CodeSecretKeyRequired`, and can't restart a trip linked to a task either). `Geofence` and `Trip` have them (nil when not set); events
 and users carry them in `GeofenceRef` and `Event.Trip` when set. `EventListParams.TripID` is the trip's MapSocket id, not your `ExternalID`, and
 `EventListParams.ExternalProjectID` / `ExternalTaskID` match events at a geofence or on a trip with them.
 
