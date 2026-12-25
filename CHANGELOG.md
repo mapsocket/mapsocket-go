@@ -3,6 +3,14 @@
 All notable changes to the MapSocket Go SDK are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `EventUserUnblocked` (`user.unblocked`: a block lifted through the API or dashboard, or a timed block that ran
+  out) and `Event.Data`: for `user.blocked` and `user.unblocked`, `source` (`rule`, `api`, `dashboard` or
+  `expired`), `blockedUntil` and, for rule blocks, `rule`. `user.blocked` now also comes from API and dashboard blocks.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added

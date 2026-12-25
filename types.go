@@ -111,6 +111,7 @@ const (
 	EventUserStoppedTrip                   EventType = "user.stopped_trip"
 	EventUserFailedFraudCheck              EventType = "user.failed_fraud_check"
 	EventUserBlocked                       EventType = "user.blocked"
+	EventUserUnblocked                     EventType = "user.unblocked"
 )
 
 // Known reports whether t is one of the event types this SDK version knows.
@@ -120,7 +121,8 @@ func (t EventType) Known() bool {
 		EventUserExitedPlace, EventUserEnteredRegionCountry, EventUserExitedRegionCountry, EventUserEnteredRegionState,
 		EventUserExitedRegionState, EventUserEnteredBeacon, EventUserExitedBeacon, EventUserStartedTrip,
 		EventUserUpdatedTrip, EventUserApproachingTripDestination, EventUserArrivedAtTripDestination,
-		EventUserArrivedAtWrongTripDestination, EventUserStoppedTrip, EventUserFailedFraudCheck, EventUserBlocked:
+		EventUserArrivedAtWrongTripDestination, EventUserStoppedTrip, EventUserFailedFraudCheck, EventUserBlocked,
+		EventUserUnblocked:
 		return true
 	}
 	return false
@@ -479,6 +481,9 @@ type Event struct {
 	VerifiedAt         *Time        `json:"verifiedAt,omitempty"`
 	CreatedAt          Time         `json:"createdAt"`                 // when the location was recorded
 	ActualCreatedAt    *Time        `json:"actualCreatedAt,omitempty"` // when the server received it
+	// Data holds extra facts for some types. user.blocked and user.unblocked: "source" (rule, api, dashboard or
+	// expired), "blockedUntil", and "rule" (1-based) for rule blocks. Nil for other types.
+	Data map[string]any `json:"data,omitempty"`
 }
 
 // TripETA is a trip's estimated time of arrival.
