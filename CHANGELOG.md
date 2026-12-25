@@ -7,6 +7,18 @@ All notable changes to the MapSocket Go SDK are recorded here. The format follow
 
 ### Added
 
+- `client.Datasets` for hosted datasets, secret key: `List`, `Create`, `Get`, `Update` (rename or describe,
+  `ClearDescription` for null) and `Delete` datasets; `AddColumn` and `DropColumn`; `ListFeatures` (one page, with
+  `BBox`, `Limit` and `Cursor`) and `EachFeature` (every page, through a callback); `GetFeature`, `PutFeature` and
+  `DeleteFeature` by your own id; `WriteFeatures` (up to 1000 upserts and deletes in one transaction); `Import` (an
+  `io.Reader` and a filename, sent as the body), `GetImport`, `ListImports` and `WaitForImport` (polls until done or
+  failed); and `Export` as one GeoJSON FeatureCollection. `Create`, `AddColumn` and `Import` are retried only after
+  429 `rate_limited`; `Import` and `Export` wait at least 2 minutes per attempt. Ids and names of `.` or `..` are
+  refused in paths, and `DeleteFeature` deletes such an id in a batch.
+- Types `Dataset`, `DatasetColumn`, `DatasetFeature`, `FeatureID`, `FeatureInput`, `DatasetFeaturePage`,
+  `WriteFeaturesResult`, `DatasetImport`, `DatasetImportResult`, `DatasetFeatureCollection`, their params, and
+  constants for column types, geometry types, import modes and statuses.
+- Error codes `CodeInvalidResponse` and `CodeDatasetInUse`.
 - `EventUserUnblocked` (`user.unblocked`: a block lifted through the API or dashboard, or a timed block that ran
   out) and `Event.Data`: for `user.blocked` and `user.unblocked`, `source` (`rule`, `api`, `dashboard` or
   `expired`), `blockedUntil` and, for rule blocks, `rule`. `user.blocked` now also comes from API and dashboard blocks.

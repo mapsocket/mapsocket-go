@@ -55,6 +55,8 @@ type Client struct {
 	Places *PlacesService
 	// Fraud blocks and unblocks users.
 	Fraud *FraudService
+	// Datasets manages hosted datasets and their features (secret key).
+	Datasets *DatasetsService
 
 	key        string
 	baseURL    string
@@ -121,6 +123,7 @@ func NewClient(key string, opts ...Option) *Client {
 	c.Beacons = &BeaconsService{c}
 	c.Places = &PlacesService{c}
 	c.Fraud = &FraudService{c}
+	c.Datasets = &DatasetsService{c}
 	return c
 }
 
@@ -148,37 +151,54 @@ func (c *Client) doUnsafe(ctx context.Context, method, path string, query url.Va
 }
 
 func (c *Client) send(ctx context.Context, method, path string, query url.Values, body, out any, unsafe bool) (int, error) {
+	r := &request{method: method, path: path, query: query, unsafe: unsafe}
+	if body != nil {
+		var err error
+		if r.payload, err = json.Marshal(body); err != nil {
+			return 0, fmt.Errorf("mapsocket: encoding request body: %w", err)
+		}
+		r.contentType = "application/json"
+	}
+	return c.run(ctx, r, out)
+}
+
+// request is one API call as run sends it.
+type request struct {
+	method, path string
+	query        url.Values
+	payload      []byte
+	contentType  string
+	// timeout bounds each attempt instead of the client's; 0 means the client's.
+	timeout time.Duration
+	// unsafe: retried only after 429 rate_limited (see doUnsafe).
+	unsafe bool
+}
+
+func (c *Client) run(ctx context.Context, r *request, out any) (int, error) {
 	if ctx == nil {
 		return 0, errors.New("mapsocket: nil context")
 	}
-	var payload []byte
-	if body != nil {
-		var err error
-		if payload, err = json.Marshal(body); err != nil {
-			return 0, fmt.Errorf("mapsocket: encoding request body: %w", err)
-		}
-	}
-	for _, seg := range strings.Split(path, "/") {
+	for _, seg := range strings.Split(r.path, "/") {
 		// Escaped values never contain "/", so a "." or ".." segment came from one: URLs resolve those, and the
 		// request would reach a different endpoint.
 		if seg == "." || seg == ".." {
 			return 0, &Error{Code: CodeInvalidRequest, Message: fmt.Sprintf("%q can't be used in a URL path", seg)}
 		}
 	}
-	u := c.baseURL + "/v1" + path
-	if len(query) > 0 {
-		u += "?" + query.Encode()
+	u := c.baseURL + "/v1" + r.path
+	if len(r.query) > 0 {
+		u += "?" + r.query.Encode()
 	}
 
 	for attempt := 0; ; attempt++ {
-		status, err := c.once(ctx, method, u, payload, out)
+		status, err := c.once(ctx, r, u, out)
 		if err == nil {
 			return status, nil
 		}
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		wait, retry := c.retryable(err, attempt, unsafe)
+		wait, retry := c.retryable(err, attempt, r.unsafe)
 		if !retry {
 			return status, err
 		}
@@ -224,26 +244,30 @@ func backoff(attempt int) time.Duration {
 	return floor + time.Duration(rand.Int63n(int64(ceil-floor)+1))
 }
 
-func (c *Client) once(ctx context.Context, method, u string, payload []byte, out any) (int, error) {
+func (c *Client) once(ctx context.Context, r *request, u string, out any) (int, error) {
 	actx := ctx
-	if c.timeout > 0 {
+	timeout := c.timeout
+	if r.timeout != 0 {
+		timeout = r.timeout
+	}
+	if timeout > 0 {
 		var cancel context.CancelFunc
-		actx, cancel = context.WithTimeout(ctx, c.timeout)
+		actx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 	var rd io.Reader
-	if payload != nil {
-		rd = bytes.NewReader(payload)
+	if r.payload != nil {
+		rd = bytes.NewReader(r.payload)
 	}
-	req, err := http.NewRequestWithContext(actx, method, u, rd)
+	req, err := http.NewRequestWithContext(actx, r.method, u, rd)
 	if err != nil {
 		return 0, fmt.Errorf("mapsocket: building request: %w", err)
 	}
 	req.Header.Set("Authorization", c.key)
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "application/json")
-	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if r.payload != nil {
+		req.Header.Set("Content-Type", r.contentType)
 	}
 
 	res, err := c.httpClient.Do(req)

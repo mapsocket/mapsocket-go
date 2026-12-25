@@ -18,6 +18,11 @@ const (
 	CodeNotFound             = "not_found"
 	CodeRateLimited          = "rate_limited"
 	CodeMonthlyQuotaExceeded = "monthly_quota_exceeded"
+	// CodeInvalidResponse: the API answered something the SDK can't use, e.g. Datasets.EachFeature got the
+	// same page twice.
+	CodeInvalidResponse = "invalid_response"
+	// Hosted datasets.
+	CodeDatasetInUse = "dataset_in_use" // 409: renaming a dataset a tileset uses
 	// Device attestation (Fraud.Challenge, Fraud.Attest).
 	CodeAttestationOff           = "attestation_off"            // 409: attestation is off in the project's fraud settings
 	CodeAttestationNotConfigured = "attestation_not_configured" // 409: the platform's app isn't set up
