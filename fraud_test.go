@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -324,10 +325,10 @@ func TestTrackSendsTimeZone(t *testing.T) {
 func TestFraudAttestRetriesOnlyRateLimited(t *testing.T) {
 	params := &FraudAttestParams{Platform: FraudPlatformAndroid, UserID: "u1", DeviceID: "d1", Nonce: "n", Token: String("t")}
 	for _, first := range []int{503, 502, 504} {
-		calls := 0
+		var calls atomic.Int32
 		c, waits := newTest(t, func(w http.ResponseWriter, r *http.Request) {
-			calls++
-			if calls == 1 {
+			calls.Add(1)
+			if calls.Load() == 1 {
 				apiError(w, first, "unavailable", "down")
 				return
 			}
@@ -338,16 +339,16 @@ func TestFraudAttestRetriesOnlyRateLimited(t *testing.T) {
 		if !errors.As(err, &e) || e.Status != first {
 			t.Errorf("%d: err = %v, want the %d", first, err, first)
 		}
-		if calls != 1 || len(*waits) != 0 {
-			t.Errorf("%d: %d calls, %d waits; want no retry", first, calls, len(*waits))
+		if calls.Load() != 1 || len(*waits) != 0 {
+			t.Errorf("%d: %d calls, %d waits; want no retry", first, calls.Load(), len(*waits))
 		}
 	}
 
 	// A connection that drops before any response isn't retried either.
-	calls := 0
+	var calls atomic.Int32
 	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 1 {
+		calls.Add(1)
+		if calls.Load() == 1 {
 			hj, _ := w.(http.Hijacker)
 			conn, _, _ := hj.Hijack()
 			_ = conn.Close()
@@ -357,15 +358,15 @@ func TestFraudAttestRetriesOnlyRateLimited(t *testing.T) {
 	})
 	_, err := c.Fraud.Attest(context.Background(), params)
 	var e *Error
-	if !errors.As(err, &e) || e.Code != CodeNetworkError || calls != 1 {
-		t.Errorf("network error: err = %v, %d calls", err, calls)
+	if !errors.As(err, &e) || e.Code != CodeNetworkError || calls.Load() != 1 {
+		t.Errorf("network error: err = %v, %d calls", err, calls.Load())
 	}
 
 	// 429 rate_limited is retried.
-	calls = 0
+	calls.Store(0)
 	c, waits := newTest(t, func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 1 {
+		calls.Add(1)
+		if calls.Load() == 1 {
 			w.Header().Set("Retry-After", "1")
 			apiError(w, 429, CodeRateLimited, "slow down")
 			return
@@ -373,22 +374,22 @@ func TestFraudAttestRetriesOnlyRateLimited(t *testing.T) {
 		_, _ = io.WriteString(w, `{"verdict":"passed","expiresAt":null}`)
 	})
 	res, err := c.Fraud.Attest(context.Background(), params)
-	if err != nil || res.Verdict != FraudVerdictPassed || calls != 2 || len(*waits) != 1 {
-		t.Errorf("429: res = %+v, err = %v, %d calls, waits %v", res, err, calls, *waits)
+	if err != nil || res.Verdict != FraudVerdictPassed || calls.Load() != 2 || len(*waits) != 1 {
+		t.Errorf("429: res = %+v, err = %v, %d calls, waits %v", res, err, calls.Load(), *waits)
 	}
 
 	// Challenge keeps the usual retries.
-	calls = 0
+	calls.Store(0)
 	c, _ = newTest(t, func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 1 {
+		calls.Add(1)
+		if calls.Load() == 1 {
 			apiError(w, 503, "unavailable", "down")
 			return
 		}
 		_, _ = io.WriteString(w, `{"nonce":"n","expiresAt":"2026-12-25T10:05:00.000Z"}`)
 	})
 	if _, err := c.Fraud.Challenge(context.Background(), &FraudChallengeParams{Platform: FraudPlatformIOS, UserID: "u1",
-		DeviceID: "d1"}); err != nil || calls != 2 {
-		t.Errorf("challenge: err = %v, %d calls", err, calls)
+		DeviceID: "d1"}); err != nil || calls.Load() != 2 {
+		t.Errorf("challenge: err = %v, %d calls", err, calls.Load())
 	}
 }
