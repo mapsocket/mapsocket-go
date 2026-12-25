@@ -22,6 +22,30 @@ All notable changes to the MapSocket Go SDK are recorded here. The format follow
 - `EventUserUnblocked` (`user.unblocked`: a block lifted through the API or dashboard, or a timed block that ran
   out) and `Event.Data`: for `user.blocked` and `user.unblocked`, `source` (`rule`, `api`, `dashboard` or
   `expired`), `blockedUntil` and, for rule blocks, `rule`. `user.blocked` now also comes from API and dashboard blocks.
+- `client.Tilesets` for tilesets over hosted datasets, secret key: `List`, `Create` (returns the tileset and a
+  `DeployError` when its worker couldn't start), `Get`, `Update` (`ClearAttribution`, `ClearDescription`), `Delete`
+  and `Deploy`. `Create` is retried only after 429 `rate_limited`. `HostedLayerInput.Properties`: nil for every
+  column, an empty slice for none.
+- `client.Georef` for georeferenced image maps, secret key: `List`, `Upload` (an `io.Reader`, sent as
+  multipart/form-data; read into memory, at most 200 MB, so a 429 can be retried), `Get`, `Update` (control points,
+  transform, resampling, crop; `ClearCrop`), `Publish` (202), `WaitForPublish` (polls until the map isn't
+  processing), `Delete`, and `Image` and `Download` as an `io.ReadCloser`, retried only before the body starts and
+  with the client's timeout bounding only the wait for the response. `Upload` and `Publish` are retried only after
+  429 `rate_limited`.
+- `client.ElevationProfile` (`POST /v1/elevation/profile`), `LineString` and `NewLineString`.
+- `Geofences.Refresh` and `Geofences.RefreshIsochrones` (retried only after 429 `rate_limited`), and
+  `Geofence.IsochroneComputedAt`.
+- Trips with stops: `TripCreateParams.Stops` (`TripStopInput`), `Trip.Stops`, `Trip.CurrentStopIndex`,
+  `Trip.StopCount` (in events), `TripStop` and `Trips.SkipStop` (retried only after 429 `rate_limited`).
+- `EventUserApproachingTripStop` and `EventUserArrivedAtTripStop`, `TripStopEventData` and `Event.TripStopData`.
+- Error codes `CodeConflict`, `CodePayloadTooLarge`, `CodeInvalidTileset`, `CodeDashboardOnly`,
+  `CodeWorkerUnavailable`, `CodeNotPublished`, `CodeBusy`, `CodeNotIsochrone`, `CodeGeofenceChanged`,
+  `CodeRefreshRunning`, `CodeRoutingUnavailable`, `CodeRoutingNotConfigured` and `CodeTripChanged`, and
+  `ErrorDetail` for errors reported inside a response.
+
+### Changed
+
+- 503 `worker_unavailable` is never retried: the API answers it after saving the change.
 
 ## [0.4.0] - 2026-12-25
 

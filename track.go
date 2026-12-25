@@ -172,3 +172,93 @@ func (c *Client) Elevation(ctx context.Context, params *ElevationParams) (*Eleva
 	}
 	return &out, nil
 }
+
+// LineString is a GeoJSON LineString. Coordinates are [longitude, latitude], as in GeoJSON.
+type LineString struct {
+	Type        string       `json:"type"`
+	Coordinates [][2]float64 `json:"coordinates"`
+}
+
+// NewLineString returns a GeoJSON LineString through points.
+func NewLineString(points ...LatLng) *LineString {
+	coords := make([][2]float64, len(points))
+	for i, p := range points {
+		coords[i] = [2]float64{p.Longitude, p.Latitude}
+	}
+	return &LineString{Type: "LineString", Coordinates: coords}
+}
+
+// ElevationProfileParams is a line to sample: Line or Polyline, not both.
+type ElevationProfileParams struct {
+	// Line has 2–1,000 positions.
+	Line *LineString
+	// Polyline is a Google encoded polyline (2–1,000 points, at most 20,000 characters).
+	Polyline string
+	// Precision is the polyline's decimal places: 5 (the default when 0) or 6.
+	Precision int
+	// Samples is 2–100, default 100. Not with Spacing.
+	Samples int
+	// Spacing takes a sample every this many meters, plus one at the end (at most 100 samples). Not with Samples.
+	Spacing float64
+	// Units is for the elevations, min, max, ascent and descent; distances are always meters. Default meters.
+	Units ElevationUnits
+}
+
+// ElevationProfilePoint is one sample. Elevation is nil where there is no data.
+type ElevationProfilePoint struct {
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+	// Distance is meters from the start, along the line.
+	Distance  float64  `json:"distance"`
+	Elevation *float64 `json:"elevation"`
+}
+
+// ElevationProfile is the samples along a line and their totals. The totals are nil when no sample has data.
+type ElevationProfile struct {
+	Units ElevationUnits `json:"units"`
+	// Length is the line's great-circle length in meters.
+	Length       float64  `json:"length"`
+	MinElevation *float64 `json:"minElevation"`
+	MaxElevation *float64 `json:"maxElevation"`
+	// Ascent and Descent count changes of 2 m or more between samples.
+	Ascent     *float64                `json:"ascent"`
+	Descent    *float64                `json:"descent"`
+	Elevations []ElevationProfilePoint `json:"elevations"`
+}
+
+// ElevationProfile samples elevations evenly along a line: POST /v1/elevation/profile. One API call per request.
+func (c *Client) ElevationProfile(ctx context.Context, params *ElevationProfileParams) (*ElevationProfile, error) {
+	if params == nil || (params.Line == nil) == (params.Polyline == "") {
+		return nil, errors.New("mapsocket: ElevationProfile takes either Line or Polyline")
+	}
+	if params.Samples != 0 && params.Spacing != 0 {
+		return nil, errors.New("mapsocket: ElevationProfile takes Samples or Spacing, not both")
+	}
+	body := map[string]any{}
+	if params.Line != nil {
+		line := *params.Line
+		if line.Type == "" {
+			line.Type = "LineString"
+		}
+		body["line"] = line
+	} else {
+		body["polyline"] = params.Polyline
+	}
+	if params.Precision != 0 {
+		body["precision"] = params.Precision
+	}
+	if params.Samples != 0 {
+		body["samples"] = params.Samples
+	}
+	if params.Spacing != 0 {
+		body["spacing"] = params.Spacing
+	}
+	if params.Units != "" {
+		body["units"] = params.Units
+	}
+	var out ElevationProfile
+	if _, err := c.do(ctx, "POST", "/elevation/profile", nil, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

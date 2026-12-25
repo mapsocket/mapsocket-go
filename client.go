@@ -57,6 +57,10 @@ type Client struct {
 	Fraud *FraudService
 	// Datasets manages hosted datasets and their features (secret key).
 	Datasets *DatasetsService
+	// Tilesets manages tilesets over hosted datasets (secret key).
+	Tilesets *TilesetsService
+	// Georef manages georeferenced image maps (secret key).
+	Georef *GeorefService
 
 	key        string
 	baseURL    string
@@ -124,6 +128,8 @@ func NewClient(key string, opts ...Option) *Client {
 	c.Places = &PlacesService{c}
 	c.Fraud = &FraudService{c}
 	c.Datasets = &DatasetsService{c}
+	c.Tilesets = &TilesetsService{c}
+	c.Georef = &GeorefService{c}
 	return c
 }
 
@@ -168,28 +174,38 @@ type request struct {
 	query        url.Values
 	payload      []byte
 	contentType  string
-	// timeout bounds each attempt instead of the client's; 0 means the client's.
+	// accept replaces the Accept header (application/json), for binary downloads.
+	accept string
+	// timeout bounds each attempt instead of the client's; 0 means the client's, less than 0 none.
 	timeout time.Duration
 	// unsafe: retried only after 429 rate_limited (see doUnsafe).
 	unsafe bool
 }
 
-func (c *Client) run(ctx context.Context, r *request, out any) (int, error) {
+// target is r's URL, or an error for a path that can't be sent.
+func (c *Client) target(ctx context.Context, r *request) (string, error) {
 	if ctx == nil {
-		return 0, errors.New("mapsocket: nil context")
+		return "", errors.New("mapsocket: nil context")
 	}
 	for _, seg := range strings.Split(r.path, "/") {
 		// Escaped values never contain "/", so a "." or ".." segment came from one: URLs resolve those, and the
 		// request would reach a different endpoint.
 		if seg == "." || seg == ".." {
-			return 0, &Error{Code: CodeInvalidRequest, Message: fmt.Sprintf("%q can't be used in a URL path", seg)}
+			return "", &Error{Code: CodeInvalidRequest, Message: fmt.Sprintf("%q can't be used in a URL path", seg)}
 		}
 	}
 	u := c.baseURL + "/v1" + r.path
 	if len(r.query) > 0 {
 		u += "?" + r.query.Encode()
 	}
+	return u, nil
+}
 
+func (c *Client) run(ctx context.Context, r *request, out any) (int, error) {
+	u, err := c.target(ctx, r)
+	if err != nil {
+		return 0, err
+	}
 	for attempt := 0; ; attempt++ {
 		status, err := c.once(ctx, r, u, out)
 		if err == nil {
@@ -219,6 +235,9 @@ func (c *Client) retryable(err error, attempt int, unsafe bool) (time.Duration, 
 		return 0, false
 	}
 	switch {
+	// The API saved the change before answering this: sending it again changes nothing.
+	case e.Code == CodeWorkerUnavailable:
+		return 0, false
 	case unsafe && !(e.Status == http.StatusTooManyRequests && e.Code == CodeRateLimited):
 		return 0, false
 	case e.Status == 0 && e.Code == CodeNetworkError:
@@ -244,30 +263,61 @@ func backoff(attempt int) time.Duration {
 	return floor + time.Duration(rand.Int63n(int64(ceil-floor)+1))
 }
 
-func (c *Client) once(ctx context.Context, r *request, u string, out any) (int, error) {
-	actx := ctx
-	timeout := c.timeout
+// attemptTimeout is how long one attempt of r may take: r's own timeout, else the client's. 0 or less is none.
+func (c *Client) attemptTimeout(r *request) time.Duration {
 	if r.timeout != 0 {
-		timeout = r.timeout
+		return r.timeout
 	}
-	if timeout > 0 {
-		var cancel context.CancelFunc
-		actx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
+	return c.timeout
+}
+
+// atLeast is the per-attempt timeout of a long call (an upload, a download): override if set, else the client's
+// timeout or floor, whichever is longer, or none (-1) when the client has none.
+func (c *Client) atLeast(override, floor time.Duration) time.Duration {
+	switch {
+	case override != 0:
+		return override
+	case c.timeout <= 0:
+		return -1
+	case c.timeout > floor:
+		return c.timeout
+	default:
+		return floor
 	}
+}
+
+func (c *Client) newRequest(ctx context.Context, r *request, u string) (*http.Request, error) {
 	var rd io.Reader
 	if r.payload != nil {
 		rd = bytes.NewReader(r.payload)
 	}
-	req, err := http.NewRequestWithContext(actx, r.method, u, rd)
+	req, err := http.NewRequestWithContext(ctx, r.method, u, rd)
 	if err != nil {
-		return 0, fmt.Errorf("mapsocket: building request: %w", err)
+		return nil, fmt.Errorf("mapsocket: building request: %w", err)
 	}
 	req.Header.Set("Authorization", c.key)
 	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Accept", "application/json")
+	accept := "application/json"
+	if r.accept != "" {
+		accept = r.accept
+	}
+	req.Header.Set("Accept", accept)
 	if r.payload != nil {
 		req.Header.Set("Content-Type", r.contentType)
+	}
+	return req, nil
+}
+
+func (c *Client) once(ctx context.Context, r *request, u string, out any) (int, error) {
+	actx := ctx
+	if timeout := c.attemptTimeout(r); timeout > 0 {
+		var cancel context.CancelFunc
+		actx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	req, err := c.newRequest(actx, r, u)
+	if err != nil {
+		return 0, err
 	}
 
 	res, err := c.httpClient.Do(req)
@@ -291,6 +341,77 @@ func (c *Client) once(ctx context.Context, r *request, u string, out any) (int, 
 		return res.StatusCode, fmt.Errorf("mapsocket: decoding %d response: %w", res.StatusCode, err)
 	}
 	return res.StatusCode, nil
+}
+
+// stream sends r and returns the body of its successful response, for the caller to read and close. Failures before
+// a response starts are retried as run retries them. The per-attempt timeout bounds the wait for the response to
+// start; reading the body is bounded by ctx only, so a large download isn't cut off.
+func (c *Client) stream(ctx context.Context, r *request) (io.ReadCloser, error) {
+	u, err := c.target(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	for attempt := 0; ; attempt++ {
+		body, err := c.openOnce(ctx, r, u)
+		if err == nil {
+			return body, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		wait, retry := c.retryable(err, attempt, r.unsafe)
+		if !retry {
+			return nil, err
+		}
+		if serr := c.sleep(ctx, wait); serr != nil {
+			return nil, serr
+		}
+	}
+}
+
+func (c *Client) openOnce(ctx context.Context, r *request, u string) (io.ReadCloser, error) {
+	actx, cancel := context.WithCancel(ctx)
+	var timer *time.Timer
+	if timeout := c.attemptTimeout(r); timeout > 0 {
+		timer = time.AfterFunc(timeout, cancel)
+	}
+	req, err := c.newRequest(actx, r, u)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	res, err := c.httpClient.Do(req)
+	if timer != nil && !timer.Stop() {
+		// The timeout fired before the response started (or as it did): this attempt is over.
+		if err == nil {
+			res.Body.Close()
+		}
+		cancel()
+		return nil, &Error{Code: CodeNetworkError, Message: "timed out waiting for the response", err: context.DeadlineExceeded}
+	}
+	if err != nil {
+		cancel()
+		return nil, &Error{Code: CodeNetworkError, Message: err.Error(), err: err}
+	}
+	if res.StatusCode >= 300 {
+		e := parseError(res)
+		res.Body.Close()
+		cancel()
+		return nil, e
+	}
+	return &streamBody{ReadCloser: res.Body, cancel: cancel}, nil
+}
+
+// streamBody releases its request's context when it's closed.
+type streamBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *streamBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
 }
 
 func parseError(res *http.Response) *Error {

@@ -21,8 +21,26 @@ const (
 	// CodeInvalidResponse: the API answered something the SDK can't use, e.g. Datasets.EachFeature got the
 	// same page twice.
 	CodeInvalidResponse = "invalid_response"
-	// Hosted datasets.
-	CodeDatasetInUse = "dataset_in_use" // 409: renaming a dataset a tileset uses
+	CodeConflict        = "conflict"          // 409: the name is taken (Tilesets.Create)
+	CodePayloadTooLarge = "payload_too_large" // 413, or refused by the SDK: an image over 200 MB (Georef.Upload)
+	// Hosted datasets and tilesets.
+	CodeDatasetInUse   = "dataset_in_use"  // 409: renaming or deleting a dataset a tileset uses
+	CodeInvalidTileset = "invalid_tileset" // 400
+	CodeDashboardOnly  = "dashboard_only"  // 400: a tile source over your own database, managed in the dashboard
+	// CodeWorkerUnavailable: 503 from Tilesets.Update, the change was saved but the tileset's worker couldn't take it
+	// yet; Tilesets.Deploy applies it. Never retried. Also the Code of TilesetCreateResult.DeployError.
+	CodeWorkerUnavailable = "worker_unavailable"
+	// Georeferencer.
+	CodeNotPublished = "not_published" // 404 from Georef.Download: publish the map first
+	CodeBusy         = "busy"          // 503 from Georef.Upload: another upload to the project is still arriving
+	// Isochrone refreshes.
+	CodeNotIsochrone         = "not_isochrone"          // 409: only isochrones can be recomputed
+	CodeGeofenceChanged      = "geofence_changed"       // 409: replaced or deleted while it was being computed
+	CodeRefreshRunning       = "refresh_running"        // 409: another bulk refresh for the project is running
+	CodeRoutingUnavailable   = "routing_unavailable"    // 502: the routing engine failed; the stored polygon stays
+	CodeRoutingNotConfigured = "routing_not_configured" // 501
+	// Trips with stops.
+	CodeTripChanged = "trip_changed" // 409: the trip was restarted or deleted meanwhile; load it and retry
 	// Device attestation (Fraud.Challenge, Fraud.Attest).
 	CodeAttestationOff           = "attestation_off"            // 409: attestation is off in the project's fraud settings
 	CodeAttestationNotConfigured = "attestation_not_configured" // 409: the platform's app isn't set up
