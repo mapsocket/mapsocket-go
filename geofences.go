@@ -42,21 +42,28 @@ type GeofenceParams struct {
 	Timezone              *string                `json:"timezone,omitempty"`
 	DisableAfter          *time.Time             `json:"disableAfter,omitempty"`
 	DeleteAfter           *time.Time             `json:"deleteAfter,omitempty"`
-	ExternalProjectID     *string                `json:"externalProjectId,omitempty"`
-	ExternalTaskID        *string                `json:"externalTaskId,omitempty"`
+	// ExternalProjectID and ExternalTaskID are your own project and task ids, 1–128 characters each: set both or
+	// neither (nil sends neither, so Upsert clears them). Each pair can have one geofence: a pair another geofence
+	// has is a 409 task_taken. Events and users carry them in their GeofenceRef.
+	ExternalProjectID *string `json:"externalProjectId,omitempty"`
+	ExternalTaskID    *string `json:"externalTaskId,omitempty"`
 }
 
 // GeofenceListParams filters Geofences.List. Zero values are not sent.
 type GeofenceListParams struct {
-	Tag           string
-	ExternalID    string
-	Q             string            // searches descriptions and ids
-	Metadata      map[string]string // metadata[key]=value filters
-	CreatedAfter  time.Time
-	CreatedBefore time.Time
-	UpdatedAfter  time.Time
-	UpdatedBefore time.Time
-	Limit         int // default 100, max 1000
+	Tag        string
+	ExternalID string
+	// ExternalProjectID and ExternalTaskID: only geofences with your project and/or task id. Both together find the
+	// one geofence for a task.
+	ExternalProjectID string
+	ExternalTaskID    string
+	Q                 string            // searches descriptions and ids
+	Metadata          map[string]string // metadata[key]=value filters
+	CreatedAfter      time.Time
+	CreatedBefore     time.Time
+	UpdatedAfter      time.Time
+	UpdatedBefore     time.Time
+	Limit             int // default 100, max 1000
 }
 
 // List returns geofences: GET /v1/geofences.
@@ -65,6 +72,8 @@ func (s *GeofencesService) List(ctx context.Context, params *GeofenceListParams)
 	if p := params; p != nil {
 		q.str("tag", p.Tag)
 		q.str("externalId", p.ExternalID)
+		q.str("externalProjectId", p.ExternalProjectID)
+		q.str("externalTaskId", p.ExternalTaskID)
 		q.str("q", p.Q)
 		for k, v := range p.Metadata {
 			q.str("metadata["+k+"]", v)

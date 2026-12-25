@@ -282,10 +282,19 @@ user reaches each one, MapSocket sends `EventUserApproachingTripStop` and `Event
 `event.TripStopData()` decodes their `Data` (`StopIndex`, `StopCount`, `Stop`). `SkipStop` is retried only after 429
 `rate_limited`; 409 `CodeTripChanged` means the trip was restarted meanwhile.
 
-### Trip project and task ids
+### Project and task ids
 
 ```go
-res, err := client.Trips.Create(ctx, &mapsocket.TripCreateParams{
+_, _, err := client.Geofences.Upsert(ctx, "zones", "z1", &mapsocket.GeofenceParams{
+	Type:              mapsocket.GeofenceCircle,
+	Center:            mapsocket.NewPoint(38.7101, -9.1405),
+	Radius:            mapsocket.Ptr(150.0),
+	ExternalProjectID: mapsocket.String("proj-17"),
+	ExternalTaskID:    mapsocket.String("task-204"),
+})
+zones, err := client.Geofences.List(ctx, &mapsocket.GeofenceListParams{ExternalProjectID: "proj-17", ExternalTaskID: "task-204"})
+
+res, err := client.Trips.Create(ctx, &mapsocket.TripCreateParams{ // secret key
 	ExternalID:        "order-1041",
 	UserID:            "courier-118",
 	ExternalProjectID: mapsocket.String("proj-17"),
@@ -295,10 +304,11 @@ trips, err := client.Trips.List(ctx, &mapsocket.TripListParams{ExternalProjectID
 events, err := client.Events.List(ctx, &mapsocket.EventListParams{TripID: res.Trip.ID})
 ```
 
-Your own project and task ids, 1–128 characters each, both or neither. A project + task pair can have one active
-trip: starting another user's trip for it while one is still active is a 409 `CodeTaskTaken` (completed, canceled and
-expired trips don't count). `Trip.ExternalProjectID` and `ExternalTaskID` are nil when the trip has none; trip events
-carry them in `Event.Trip` when set. `EventListParams.TripID` is the trip's MapSocket id, not your `ExternalID`, and
+Your own project and task ids, 1–128 characters each, both or neither, on a geofence or a trip. Each pair can have one
+geofence, and one active trip: a pair another geofence has, or starting another user's trip for it while one is still
+active, is a 409 `CodeTaskTaken` (completed, canceled and expired trips don't count). On a trip they're secret key
+only (a publishable key gets 403 `CodeSecretKeyRequired`). `Geofence` and `Trip` have them (nil when not set); events
+and users carry them in `GeofenceRef` and `Event.Trip` when set. `EventListParams.TripID` is the trip's MapSocket id, not your `ExternalID`, and
 `EventListParams.ExternalProjectID` / `ExternalTaskID` match events at a geofence or on a trip with them.
 
 ## Options

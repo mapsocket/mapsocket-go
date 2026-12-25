@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// TripsService is client.Trips. Create and Update also work with a publishable key (except for trips with stops);
-// the rest need a secret key.
+// TripsService is client.Trips. Create and Update also work with a publishable key (except for trips with stops or
+// with ExternalProjectID and ExternalTaskID); the rest need a secret key.
 type TripsService struct{ c *Client }
 
 // TripCreateParams starts a trip. ExternalID and UserID are required; the destination tag and externalId go
@@ -24,9 +24,10 @@ type TripCreateParams struct {
 	ApproachingThreshold          *int           `json:"approachingThreshold,omitempty"` // ETA minutes, 1–120
 	ScheduledArrivalAt            *time.Time     `json:"scheduledArrivalAt,omitempty"`
 	Metadata                      map[string]any `json:"metadata,omitempty"`
-	// ExternalProjectID and ExternalTaskID are your own project and task ids, 1–128 characters each: set both or
-	// neither. A project + task pair can have one active trip: starting another user's trip for it while one is
-	// still active is a 409 task_taken (completed, canceled and expired trips don't count). Trip events carry them.
+	// ExternalProjectID and ExternalTaskID (secret key only; a publishable key gets 403 secret_key_required) are your
+	// own project and task ids, 1–128 characters each: set both or neither. A project + task pair can have one active
+	// trip: starting another user's trip for it while one is still active is a 409 task_taken (completed, canceled
+	// and expired trips don't count). Trip events carry them.
 	ExternalProjectID *string `json:"externalProjectId,omitempty"`
 	ExternalTaskID    *string `json:"externalTaskId,omitempty"`
 	// Stops (secret key; a publishable key gets 403 secret_key_required): 1–25 stops in order, instead of the

@@ -102,3 +102,37 @@ func TestTripAndEventTaskFilters(t *testing.T) {
 		}
 	}
 }
+
+func TestGeofenceTaskIDs(t *testing.T) {
+	var got []string
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = append(got, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery+" "+strings.TrimSpace(string(b)))
+		if r.Method == "GET" {
+			_, _ = io.WriteString(w, `{"geofences":[{"id":"g1","type":"circle","tag":"zone","externalId":"z1",
+				"externalProjectId":"proj-17","externalTaskId":"task-204"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"geofence":{"id":"g1","type":"circle","tag":"zone","externalId":"z1",
+			"externalProjectId":"proj-17","externalTaskId":"task-204"}}`)
+	})
+	ctx := context.Background()
+	g, err := c.Geofences.Create(ctx, &GeofenceParams{Type: GeofenceCircle, Tag: "zone", ExternalID: "z1",
+		Center: NewPoint(38.71, -9.14), Radius: Ptr(100.0), ExternalProjectID: String("proj-17"), ExternalTaskID: String("task-204")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.ExternalProjectID == nil || *g.ExternalProjectID != "proj-17" || g.ExternalTaskID == nil || *g.ExternalTaskID != "task-204" {
+		t.Errorf("geofence = %+v", g)
+	}
+	list, err := c.Geofences.List(ctx, &GeofenceListParams{ExternalProjectID: "proj-17", ExternalTaskID: "task-204"})
+	if err != nil || len(list) != 1 || *list[0].ExternalTaskID != "task-204" {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if !strings.Contains(got[0], `"externalProjectId":"proj-17","externalTaskId":"task-204"`) {
+		t.Errorf("create body: %s", got[0])
+	}
+	if want := "GET /v1/geofences?externalProjectId=proj-17&externalTaskId=task-204 "; got[1] != want {
+		t.Errorf("list:\n got %s\nwant %s", got[1], want)
+	}
+}

@@ -36,6 +36,9 @@ All notable changes to the MapSocket Go SDK are recorded here. The format follow
 - `Geofences.Refresh` and `Geofences.RefreshIsochrones`, both retried only after 429 `rate_limited` (every attempt
   is charged) and waiting at least 30 and 60 seconds per attempt (`RefreshIsochronesParams.Timeout`), and
   `Geofence.IsochroneComputedAt`.
+- `GeofenceListParams.ExternalProjectID` and `ExternalTaskID` (`GET /v1/geofences`).
+- Docs: `TripCreateParams.ExternalProjectID` and `ExternalTaskID` are secret key only (a publishable key gets 403
+  `secret_key_required`), and the pair rules on geofences and trips.
 - Filters: `TripListParams.ExternalProjectID` and `ExternalTaskID` (`GET /v1/trips`), and
   `EventListParams.TripID` (one trip's events, by its MapSocket id), `ExternalProjectID` and `ExternalTaskID` (events
   at a geofence, or on a trip, with your project and/or task id).
