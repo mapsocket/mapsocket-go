@@ -2,6 +2,7 @@ package mapsocket
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -278,15 +279,33 @@ func geofencePath(tag, externalID string) string {
 // Errors: 409 CodeNotIsochrone for circles and polygons, 409 CodeGeofenceChanged if it was replaced meanwhile, 502
 // CodeRoutingUnavailable (the old polygon stays), 501 CodeRoutingNotConfigured, 429 rate_limited with RetryAfter past
 // the hourly allowance.
+//
+// It's retried only after 429 rate_limited: each attempt that reaches the routing engine is charged, and one that
+// timed out may still have recomputed it. Each attempt waits at least 30 seconds (or the client's timeout, if it's
+// longer), since the routing engine may take up to 15.
 func (s *GeofencesService) Refresh(ctx context.Context, tag, externalID string) (*Geofence, error) {
 	var out struct {
 		Geofence *Geofence `json:"geofence"`
 	}
-	if _, err := s.c.do(ctx, "POST", geofencePath(tag, externalID)+"/refresh", nil, nil, &out); err != nil {
+	_, err := s.c.run(ctx, &request{
+		method:  "POST",
+		path:    geofencePath(tag, externalID) + "/refresh",
+		timeout: s.c.atLeast(0, refreshTimeout),
+		unsafe:  true,
+	}, &out)
+	if err != nil {
 		return nil, err
 	}
 	return out.Geofence, nil
 }
+
+const (
+	// refreshTimeout is the least each Refresh attempt waits.
+	refreshTimeout = 30 * time.Second
+	// refreshIsochronesTimeout is the least each RefreshIsochrones attempt waits: the API works for up to 20 seconds,
+	// then finishes the isochrone it's on (up to 15 more).
+	refreshIsochronesTimeout = 60 * time.Second
+)
 
 // RefreshIsochronesParams picks the isochrones RefreshIsochrones recomputes. Zero values are not sent; nil params
 // take every isochrone, a page at a time.
@@ -298,6 +317,8 @@ type RefreshIsochronesParams struct {
 	ComputedBefore time.Time
 	// Limit is 1–25, default 25.
 	Limit int
+	// Timeout bounds the attempt. Default the client's timeout or 60 seconds, whichever is longer.
+	Timeout time.Duration
 }
 
 // RefreshStopReason is why RefreshIsochrones stopped early.
@@ -346,7 +367,9 @@ type RefreshIsochronesResult struct {
 // recomputed, and been charged for, isochrones.
 func (s *GeofencesService) RefreshIsochrones(ctx context.Context, params *RefreshIsochronesParams) (*RefreshIsochronesResult, error) {
 	body := map[string]any{}
+	var timeout time.Duration
 	if p := params; p != nil {
+		timeout = p.Timeout
 		if p.Tag != "" {
 			body["tag"] = p.Tag
 		}
@@ -360,8 +383,20 @@ func (s *GeofencesService) RefreshIsochrones(ctx context.Context, params *Refres
 			body["limit"] = p.Limit
 		}
 	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
 	var out RefreshIsochronesResult
-	if _, err := s.c.doUnsafe(ctx, "POST", "/geofences/refresh-isochrones", nil, body, &out); err != nil {
+	_, err = s.c.run(ctx, &request{
+		method:      "POST",
+		path:        "/geofences/refresh-isochrones",
+		payload:     payload,
+		contentType: "application/json",
+		timeout:     s.c.atLeast(timeout, refreshIsochronesTimeout),
+		unsafe:      true,
+	}, &out)
+	if err != nil {
 		return nil, err
 	}
 	return &out, nil

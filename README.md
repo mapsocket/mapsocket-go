@@ -257,8 +257,10 @@ for {
 
 Each recompute is an API call and one of the project's 1,000 an hour (then 429 `rate_limited` with `RetryAfter`).
 Errors: 409 `CodeNotIsochrone`, `CodeGeofenceChanged` or `CodeRefreshRunning` (one bulk call per project at a time),
-502 `CodeRoutingUnavailable` (the polygon stays). `RefreshIsochrones` is retried only after 429 `rate_limited`, never
-after a network error or 5xx, since the first attempt may have recomputed (and been charged for) isochrones.
+502 `CodeRoutingUnavailable` (the polygon stays). Both are retried only after 429 `rate_limited`, never after a
+network error or 5xx, since the first attempt may have recomputed (and been charged for) isochrones. Each attempt of
+`Refresh` waits at least 30 seconds and of `RefreshIsochrones` at least 60 (the API works for up to 20 seconds, then
+finishes the isochrone it's on); `RefreshIsochronesParams.Timeout` changes it.
 
 ### Trips with stops
 
@@ -304,7 +306,8 @@ The client retries on its own, up to 3 times with exponential backoff and jitter
 hourly allowance used up), with `RetryAfter` set. Calls that aren't safe to send twice are retried only after
 429 `rate_limited`, which the API sends before doing anything: `Fraud.Attest` (its nonce is single use),
 `Datasets.Create`, `Datasets.AddColumn` and `Datasets.Import` (an append import sent twice would load the file
-twice), `Tilesets.Create`, `Georef.Upload`, `Georef.Publish`, `Trips.SkipStop` and `Geofences.RefreshIsochrones`.
+twice), `Tilesets.Create`, `Georef.Upload`, `Georef.Publish`, `Trips.SkipStop`, `Geofences.Refresh` and
+`Geofences.RefreshIsochrones`.
 After a network error, timeout or 5xx the first attempt may have worked, so those errors are returned. A 503
 `worker_unavailable` (a tileset edit saved but not applied yet) is never retried. `Code*` constants name the codes
 the API returns, e.g. `mapsocket.CodeWorkerUnavailable`, `CodeNotPublished`, `CodeRefreshRunning`.

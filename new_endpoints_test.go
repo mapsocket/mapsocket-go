@@ -89,7 +89,8 @@ func TestRefreshIsochrone(t *testing.T) {
 			t.Errorf("got %s %s", r.Method, r.URL.EscapedPath())
 		}
 		if calls.Add(1) == 1 {
-			apiError(w, 502, CodeRoutingUnavailable, "Try again shortly.")
+			w.Header().Set("Retry-After", "0")
+			apiError(w, 429, CodeRateLimited, "slow down")
 			return
 		}
 		writeJSON(w, 200, map[string]any{"geofence": map[string]any{
@@ -108,7 +109,7 @@ func TestRefreshIsochrone(t *testing.T) {
 	for _, tc := range []struct {
 		status int
 		code   string
-	}{{409, CodeNotIsochrone}, {409, CodeGeofenceChanged}, {501, CodeRoutingNotConfigured}} {
+	}{{409, CodeNotIsochrone}, {409, CodeGeofenceChanged}, {501, CodeRoutingNotConfigured}, {502, CodeRoutingUnavailable}, {503, "unavailable"}} {
 		var calls atomic.Int32
 		c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
@@ -118,6 +119,44 @@ func TestRefreshIsochrone(t *testing.T) {
 		if _, err := c.Geofences.Refresh(context.Background(), "store", "a"); !errors.As(err, &e) || e.Status != tc.status || e.Code != tc.code || calls.Load() != 1 {
 			t.Errorf("err = %v, want %d %s", err, tc.status, tc.code)
 		}
+	}
+
+	// A dropped connection isn't retried either: the recompute may have happened.
+	calls.Store(0)
+	c, _ = newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		conn, _, _ := w.(http.Hijacker).Hijack()
+		_ = conn.Close()
+	})
+	var e *Error
+	if _, err := c.Geofences.Refresh(context.Background(), "store", "a"); !errors.As(err, &e) || e.Code != CodeNetworkError || calls.Load() != 1 {
+		t.Errorf("network: err = %v, %d calls", err, calls.Load())
+	}
+}
+
+func TestRefreshesWaitLongerThanTheClientTimeout(t *testing.T) {
+	// A server slower than the client's timeout: refreshes still get their answer.
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		if r.URL.Path == "/v1/geofences/refresh-isochrones" {
+			writeJSON(w, 200, map[string]any{"refreshed": []any{}, "failed": []any{}, "next": nil, "stopped": nil})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"geofence": map[string]any{"id": "g1"}})
+	}, WithTimeout(50*time.Millisecond), WithMaxRetries(0))
+	ctx := context.Background()
+	if _, err := c.Geofences.Refresh(ctx, "store", "a"); err != nil {
+		t.Errorf("Refresh: %v", err)
+	}
+	if _, err := c.Geofences.RefreshIsochrones(ctx, nil); err != nil {
+		t.Errorf("RefreshIsochrones: %v", err)
+	}
+	var e *Error
+	if _, err := c.Geofences.RefreshIsochrones(ctx, &RefreshIsochronesParams{Timeout: 20 * time.Millisecond}); !errors.As(err, &e) || e.Code != CodeNetworkError {
+		t.Errorf("RefreshIsochrones with a short Timeout: err = %v", err)
+	}
+	if refreshTimeout != 30*time.Second || refreshIsochronesTimeout != 60*time.Second {
+		t.Errorf("floors = %v, %v", refreshTimeout, refreshIsochronesTimeout)
 	}
 }
 
