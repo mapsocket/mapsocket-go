@@ -2,6 +2,7 @@ package mapsocket
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -268,4 +269,135 @@ func (s *GeofencesService) ListUsers(ctx context.Context, tag, externalID string
 
 func geofencePath(tag, externalID string) string {
 	return "/geofences/" + esc(tag) + "/" + esc(externalID)
+}
+
+// Refresh recomputes an isochrone from its stored center, minutes and mode: POST
+// /v1/geofences/{tag}/{externalId}/refresh. Only Geometry, IsochroneComputedAt and UpdatedAt change; no events are
+// sent (each user's next Track is compared with the new area). One API call, and one of the project's 1,000
+// recomputes an hour.
+//
+// Errors: 409 CodeNotIsochrone for circles and polygons, 409 CodeGeofenceChanged if it was replaced meanwhile, 502
+// CodeRoutingUnavailable (the old polygon stays), 501 CodeRoutingNotConfigured, 429 rate_limited with RetryAfter past
+// the hourly allowance.
+//
+// It's retried only after 429 rate_limited: each attempt that reaches the routing engine is charged, and one that
+// timed out may still have recomputed it. Each attempt waits at least 30 seconds (or the client's timeout, if it's
+// longer), since the routing engine may take up to 15.
+func (s *GeofencesService) Refresh(ctx context.Context, tag, externalID string) (*Geofence, error) {
+	var out struct {
+		Geofence *Geofence `json:"geofence"`
+	}
+	_, err := s.c.run(ctx, &request{
+		method:  "POST",
+		path:    geofencePath(tag, externalID) + "/refresh",
+		timeout: s.c.atLeast(0, refreshTimeout),
+		unsafe:  true,
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return out.Geofence, nil
+}
+
+const (
+	// refreshTimeout is the least each Refresh attempt waits.
+	refreshTimeout = 30 * time.Second
+	// refreshIsochronesTimeout is the least each RefreshIsochrones attempt waits: the API works for up to 20 seconds,
+	// then finishes the isochrone it's on (up to 15 more).
+	refreshIsochronesTimeout = 60 * time.Second
+)
+
+// RefreshIsochronesParams picks the isochrones RefreshIsochrones recomputes. Zero values are not sent; nil params
+// take every isochrone, a page at a time.
+type RefreshIsochronesParams struct {
+	Tag string
+	// After is the previous page's Next.
+	After string
+	// ComputedBefore takes only polygons computed before it (or never recorded).
+	ComputedBefore time.Time
+	// Limit is 1–25, default 25.
+	Limit int
+	// Timeout bounds the attempt. Default the client's timeout or 60 seconds, whichever is longer.
+	Timeout time.Duration
+}
+
+// RefreshStopReason is why RefreshIsochrones stopped early.
+type RefreshStopReason string
+
+const (
+	// RefreshStoppedRateLimited: the key's rate limit or the project's 1,000 recomputes an hour ran out.
+	RefreshStoppedRateLimited RefreshStopReason = "rate_limited"
+	// RefreshStoppedRoutingUnavailable: 3 failures in a row.
+	RefreshStoppedRoutingUnavailable RefreshStopReason = "routing_unavailable"
+	// RefreshStoppedTimeLimit: the call ran for 20 seconds.
+	RefreshStoppedTimeLimit RefreshStopReason = "time_limit"
+)
+
+// RefreshedIsochrone is an isochrone RefreshIsochrones recomputed.
+type RefreshedIsochrone struct {
+	ID                  string `json:"id"`
+	Tag                 string `json:"tag"`
+	ExternalID          string `json:"externalId"`
+	IsochroneComputedAt Time   `json:"isochroneComputedAt"`
+}
+
+// FailedIsochrone is an isochrone RefreshIsochrones couldn't recompute. It keeps its old polygon.
+type FailedIsochrone struct {
+	ID         string      `json:"id"`
+	Tag        string      `json:"tag"`
+	ExternalID string      `json:"externalId"`
+	Error      ErrorDetail `json:"error"`
+}
+
+// RefreshIsochronesResult is one page of a bulk refresh.
+type RefreshIsochronesResult struct {
+	Refreshed []RefreshedIsochrone `json:"refreshed"`
+	Failed    []FailedIsochrone    `json:"failed"`
+	// Next goes in RefreshIsochronesParams.After for the next page; "" when there's nothing after this one.
+	Next string `json:"next"`
+	// Stopped says why the call stopped early; "" if it didn't.
+	Stopped RefreshStopReason `json:"stopped"`
+}
+
+// RefreshIsochrones recomputes up to Limit isochrones, one after another, in id order after After:
+// POST /v1/geofences/refresh-isochrones. Each is an API call and one of the project's hourly 1,000. 409
+// CodeRefreshRunning while another bulk call for the project runs.
+//
+// It's retried only after 429 rate_limited, never after a network error or 5xx: the first attempt may have
+// recomputed, and been charged for, isochrones.
+func (s *GeofencesService) RefreshIsochrones(ctx context.Context, params *RefreshIsochronesParams) (*RefreshIsochronesResult, error) {
+	body := map[string]any{}
+	var timeout time.Duration
+	if p := params; p != nil {
+		timeout = p.Timeout
+		if p.Tag != "" {
+			body["tag"] = p.Tag
+		}
+		if p.After != "" {
+			body["after"] = p.After
+		}
+		if !p.ComputedBefore.IsZero() {
+			body["computedBefore"] = formatTime(p.ComputedBefore)
+		}
+		if p.Limit > 0 {
+			body["limit"] = p.Limit
+		}
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	var out RefreshIsochronesResult
+	_, err = s.c.run(ctx, &request{
+		method:      "POST",
+		path:        "/geofences/refresh-isochrones",
+		payload:     payload,
+		contentType: "application/json",
+		timeout:     s.c.atLeast(timeout, refreshIsochronesTimeout),
+		unsafe:      true,
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

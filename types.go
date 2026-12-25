@@ -108,6 +108,8 @@ const (
 	EventUserApproachingTripDestination    EventType = "user.approaching_trip_destination"
 	EventUserArrivedAtTripDestination      EventType = "user.arrived_at_trip_destination"
 	EventUserArrivedAtWrongTripDestination EventType = "user.arrived_at_wrong_trip_destination"
+	EventUserApproachingTripStop           EventType = "user.approaching_trip_stop" // Data: Event.TripStopData
+	EventUserArrivedAtTripStop             EventType = "user.arrived_at_trip_stop"  // Data: Event.TripStopData
 	EventUserStoppedTrip                   EventType = "user.stopped_trip"
 	EventUserFailedFraudCheck              EventType = "user.failed_fraud_check"
 	EventUserBlocked                       EventType = "user.blocked"
@@ -121,8 +123,8 @@ func (t EventType) Known() bool {
 		EventUserExitedPlace, EventUserEnteredRegionCountry, EventUserExitedRegionCountry, EventUserEnteredRegionState,
 		EventUserExitedRegionState, EventUserEnteredBeacon, EventUserExitedBeacon, EventUserStartedTrip,
 		EventUserUpdatedTrip, EventUserApproachingTripDestination, EventUserArrivedAtTripDestination,
-		EventUserArrivedAtWrongTripDestination, EventUserStoppedTrip, EventUserFailedFraudCheck, EventUserBlocked,
-		EventUserUnblocked:
+		EventUserArrivedAtWrongTripDestination, EventUserApproachingTripStop, EventUserArrivedAtTripStop,
+		EventUserStoppedTrip, EventUserFailedFraudCheck, EventUserBlocked, EventUserUnblocked:
 		return true
 	}
 	return false
@@ -333,8 +335,11 @@ type Geofence struct {
 	CurrentlyOperating    bool                  `json:"currentlyOperating"`
 	DisableAfter          *Time                 `json:"disableAfter,omitempty"`
 	DeleteAfter           *Time                 `json:"deleteAfter,omitempty"`
-	CreatedAt             Time                  `json:"createdAt"`
-	UpdatedAt             Time                  `json:"updatedAt"`
+	// IsochroneComputedAt is when an isochrone's polygon was last computed (Create, Upsert or Refresh); nil for
+	// circles and polygons, and for isochrones saved before it was recorded.
+	IsochroneComputedAt *Time `json:"isochroneComputedAt,omitempty"`
+	CreatedAt           Time  `json:"createdAt"`
+	UpdatedAt           Time  `json:"updatedAt"`
 	// Distance is meters from the search point; set by Geofences.Search only.
 	Distance *float64 `json:"distance,omitempty"`
 }
@@ -482,8 +487,40 @@ type Event struct {
 	CreatedAt          Time         `json:"createdAt"`                 // when the location was recorded
 	ActualCreatedAt    *Time        `json:"actualCreatedAt,omitempty"` // when the server received it
 	// Data holds extra facts for some types. user.blocked and user.unblocked: "source" (rule, api, dashboard or
-	// expired), "blockedUntil", and "rule" (1-based) for rule blocks. Nil for other types.
+	// expired), "blockedUntil", and "rule" (1-based) for rule blocks. user.approaching_trip_stop,
+	// user.arrived_at_trip_stop and the user.updated_trip of a skipped stop: "stopIndex", "stopCount" and "stop"
+	// (TripStopData decodes them). Nil for other types.
 	Data map[string]any `json:"data,omitempty"`
+}
+
+// TripStopEventData is the Data of user.approaching_trip_stop, user.arrived_at_trip_stop and the user.updated_trip of
+// a skipped stop.
+type TripStopEventData struct {
+	StopIndex int      `json:"stopIndex"`
+	StopCount int      `json:"stopCount"`
+	Stop      TripStop `json:"stop"`
+}
+
+// TripStopData decodes the stop an event is about. ok is false for events without one.
+func (e *Event) TripStopData() (data *TripStopEventData, ok bool) {
+	if e == nil || e.Data == nil {
+		return nil, false
+	}
+	if _, has := e.Data["stopIndex"]; !has {
+		return nil, false
+	}
+	if _, has := e.Data["stop"].(map[string]any); !has {
+		return nil, false
+	}
+	b, err := json.Marshal(e.Data)
+	if err != nil {
+		return nil, false
+	}
+	var out TripStopEventData
+	if json.Unmarshal(b, &out) != nil {
+		return nil, false
+	}
+	return &out, true
 }
 
 // TripETA is a trip's estimated time of arrival.
@@ -499,7 +536,7 @@ type TripDelay struct {
 	Delayed                   bool    `json:"delayed"`
 }
 
-// Trip is a journey to a destination geofence. Events carry a subset of these fields.
+// Trip is a journey to a destination geofence, or through stops. Events carry a subset of these fields.
 type Trip struct {
 	ID                            string         `json:"id"`
 	ProjectID                     string         `json:"projectId,omitempty"`
@@ -523,6 +560,45 @@ type Trip struct {
 	EndedAt                       *Time          `json:"endedAt,omitempty"`
 	CreatedAt                     *Time          `json:"createdAt,omitempty"`
 	UpdatedAt                     *Time          `json:"updatedAt,omitempty"`
+	// Stops is set for a trip started with stops only, in order; the last stop is the destination, so Destination*,
+	// Status, ETA and Delay are about it.
+	Stops []TripStop `json:"stops,omitempty"`
+	// CurrentStopIndex is the first stop still pending or approaching; nil once every stop is reached or skipped,
+	// and for a single-destination trip (check len(Stops)).
+	CurrentStopIndex *int `json:"currentStopIndex,omitempty"`
+	// StopCount is in events of a trip with stops only.
+	StopCount *int `json:"stopCount,omitempty"`
+}
+
+// TripStopStatus is where a stop is.
+type TripStopStatus string
+
+const (
+	StopPending     TripStopStatus = "pending"
+	StopApproaching TripStopStatus = "approaching"
+	StopArrived     TripStopStatus = "arrived"
+	StopSkipped     TripStopStatus = "skipped"
+)
+
+// TripStop is one of a trip's stops.
+type TripStop struct {
+	Index      int     `json:"index"`
+	ExternalID *string `json:"externalId"`
+	// GeofenceTag and GeofenceExternalID are a geofence stop's geofence; nil for a point stop.
+	GeofenceTag        *string `json:"geofenceTag"`
+	GeofenceExternalID *string `json:"geofenceExternalId"`
+	// Location is a circle geofence's center, a point on another geofence, or the point given.
+	Location *Point `json:"location"`
+	// Radius is a point stop's radius in meters; nil for geofence stops.
+	Radius *float64 `json:"radius"`
+	// Metadata is left out for publishable keys.
+	Metadata      map[string]any `json:"metadata,omitempty"`
+	Status        TripStopStatus `json:"status"`
+	ApproachingAt *Time          `json:"approachingAt"`
+	ArrivedAt     *Time          `json:"arrivedAt"`
+	SkippedAt     *Time          `json:"skippedAt"`
+	// ETA is set on the current stop only.
+	ETA *TripETA `json:"eta"`
 }
 
 // Place is a point of interest: shared (source "osm") or one of your own (source "custom").

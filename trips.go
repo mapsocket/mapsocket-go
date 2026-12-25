@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"strconv"
 	"time"
 )
 
-// TripsService is client.Trips. Create and Update also work with a publishable key; the rest need a secret key.
+// TripsService is client.Trips. Create and Update also work with a publishable key (except for trips with stops);
+// the rest need a secret key.
 type TripsService struct{ c *Client }
 
 // TripCreateParams starts a trip. ExternalID and UserID are required; the destination tag and externalId go
@@ -24,6 +26,20 @@ type TripCreateParams struct {
 	Metadata                      map[string]any `json:"metadata,omitempty"`
 	ExternalProjectID             *string        `json:"externalProjectId,omitempty"`
 	ExternalTaskID                *string        `json:"externalTaskId,omitempty"`
+	// Stops (secret key; a publishable key gets 403 secret_key_required): 1–25 stops in order, instead of the
+	// destination tag and externalId. The last stop is the destination.
+	Stops []TripStopInput `json:"stops,omitempty"`
+}
+
+// TripStopInput is a stop of a new trip: a geofence (GeofenceTag and GeofenceExternalID) or a point (Location, with
+// Radius in meters, 1–10,000, default 100). ExternalID (yours) and Metadata (up to 32 keys) are optional.
+type TripStopInput struct {
+	ExternalID         string         `json:"externalId,omitempty"`
+	GeofenceTag        string         `json:"geofenceTag,omitempty"`
+	GeofenceExternalID string         `json:"geofenceExternalId,omitempty"`
+	Location           *Point         `json:"location,omitempty"`
+	Radius             *float64       `json:"radius,omitempty"`
+	Metadata           map[string]any `json:"metadata,omitempty"`
 }
 
 // TripUpdateParams changes a trip. Status is required.
@@ -129,6 +145,22 @@ func (s *TripsService) Update(ctx context.Context, id string, params *TripUpdate
 	}
 	var out TripResult
 	if _, err := s.c.do(ctx, "PATCH", "/trips/"+esc(id), nil, params, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SkipStop marks a pending or approaching stop skipped (index from 0): POST /v1/trips/{id}/stops/{index}/skip.
+// Skipping the current stop makes the next one current. The result has a user.updated_trip event with the stop in
+// Data. 400 for the last stop (complete or cancel the trip instead), a stop already reached or skipped, an ended trip
+// or a trip without stops; 404 for no such stop; 409 CodeTripChanged if the trip was restarted meanwhile. Secret
+// key. It's retried only after 429 rate_limited.
+func (s *TripsService) SkipStop(ctx context.Context, id string, index int) (*TripResult, error) {
+	if index < 0 {
+		return nil, errors.New("mapsocket: Trips.SkipStop needs an index of 0 or more")
+	}
+	var out TripResult
+	if _, err := s.c.doUnsafe(ctx, "POST", "/trips/"+esc(id)+"/stops/"+strconv.Itoa(index)+"/skip", nil, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

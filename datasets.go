@@ -295,16 +295,7 @@ func featurePath(name, id string) string { return datasetPath(name) + "/features
 // long is the per-attempt timeout of an upload or export: the client's or 2 minutes, whichever is longer, unless
 // the client has none.
 func (s *DatasetsService) long(override time.Duration) time.Duration {
-	switch {
-	case override != 0:
-		return override
-	case s.c.timeout <= 0:
-		return -1 // no per-attempt timeout, as the client
-	case s.c.timeout > longTimeout:
-		return s.c.timeout
-	default:
-		return longTimeout
-	}
+	return s.c.atLeast(override, longTimeout)
 }
 
 type datasetEnvelope struct {

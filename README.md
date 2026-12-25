@@ -74,14 +74,17 @@ More in [`examples/`](examples).
 | `client.Context` | `GET /v1/context` |
 | `client.SearchPlaces` | `GET /v1/search/places` |
 | `client.Elevation` | `GET /v1/elevation` (up to 100 points) |
-| `client.Geofences` | `List`, `Create`, `Get`, `Upsert`, `Delete`, `Import`, `Search`, `Check`, `CheckOne`, `ListUsers` |
-| `client.Trips` | `List`, `Create`, `Get`, `Update`, `Delete` |
+| `client.ElevationProfile` | `POST /v1/elevation/profile` (samples along a line or encoded polyline) |
+| `client.Geofences` | `List`, `Create`, `Get`, `Upsert`, `Delete`, `Import`, `Search`, `Check`, `CheckOne`, `ListUsers`, `Refresh` and `RefreshIsochrones` (isochrones) |
+| `client.Trips` | `List`, `Create` (with `Stops` for a trip with stops), `Get`, `Update`, `Delete`, `SkipStop` |
 | `client.Events` | `List`, `Get`, `Delete`, `Verify` |
 | `client.Users` | `List`, `Get`, `Delete`, `Search` |
 | `client.Beacons` | `List`, `Create`, `Get`, `Upsert`, `Delete` |
 | `client.Places` | `List`, `Create`, `Delete` (your custom places) |
 | `client.Fraud` | `Check` (`POST /v1/fraud/check`, paid plans), `GetUser` (`GET /v1/fraud/users/{userId}`), `ListSignals` (`GET /v1/fraud/signals`), `Block`, `Unblock`, `Challenge` (`POST /v1/fraud/challenge`), `Attest` (`POST /v1/fraud/attest`) |
 | `client.Datasets` | `List`, `Create`, `Get`, `Update`, `Delete`, `AddColumn`, `DropColumn`, `ListFeatures`, `EachFeature`, `GetFeature`, `PutFeature`, `DeleteFeature`, `WriteFeatures`, `Import`, `GetImport`, `ListImports`, `WaitForImport`, `Export` (`/v1/datasets…`, hosted datasets) |
+| `client.Tilesets` | `List`, `Create`, `Get`, `Update`, `Delete`, `Deploy` (`/v1/tilesets…`, tilesets over hosted datasets) |
+| `client.Georef` | `List`, `Upload`, `Get`, `Update`, `Publish`, `WaitForPublish`, `Delete`, `Image`, `Download` (`/v1/georef/maps…`, georeferenced image maps) |
 
 Every method takes a `context.Context` first. Optional fields are pointers; `mapsocket.String`, `Bool`, `Int`,
 `Float64` and the generic `mapsocket.Ptr` make them. Coordinates in GeoJSON (`Point.Coordinates`) are
@@ -115,7 +118,7 @@ that may have reached the API (a network error, timeout or 5xx), only after 429 
 ### Hosted datasets
 
 `client.Datasets` holds your own features (GeoJSON with your own id), stored by MapSocket and served as live tiles by
-tilesets made in the dashboard; tiles follow every write. Every dataset call needs a secret key (a publishable key
+[tilesets](#tilesets); tiles follow every write. Every dataset call needs a secret key (a publishable key
 gets 403 `secret_key_required`). Datasets are named in paths, like geofence tags.
 
 ```go
@@ -147,6 +150,138 @@ an integer id is the same as its decimal string, and JSON numbers decode into it
 refused with `invalid_request` before anything is sent (URLs resolve them, escaped or not, so the request would reach
 another endpoint); `DeleteFeature` deletes such an id in a batch instead. Everything else in a path is escaped.
 
+### Tilesets
+
+A tileset serves hosted datasets as vector tiles, one layer per dataset. Every call needs a secret key, and tilesets
+are named in paths. Tile sources over your own database (Enterprise) stay in the dashboard: by name they answer 400
+`dashboard_only`, and `List` leaves them out.
+
+```go
+res, err := client.Tilesets.Create(ctx, &mapsocket.TilesetCreateParams{
+	Name: "stores-live",
+	Layers: []mapsocket.HostedLayerInput{{Dataset: "stores", Properties: []string{"status"},
+		DerivedPoints: []mapsocket.DerivedPoints{mapsocket.DerivedPointOnSurface}}},
+})
+if err == nil && res.DeployError != nil { // made, but its worker couldn't start: try again
+	_, err = client.Tilesets.Deploy(ctx, "stores-live")
+}
+fmt.Println(res.Tileset.TileJSONURL, res.Tileset.LayerNames) // give a map the TileJSON URL with ?key=pk_live_…
+
+_, err = client.Tilesets.Update(ctx, "stores-live", &mapsocket.TilesetUpdateParams{
+	Layers: []mapsocket.HostedLayerInput{{Dataset: "stores"}, {Dataset: "roads"}},
+})
+var e *mapsocket.Error
+if errors.As(err, &e) && e.Code == mapsocket.CodeWorkerUnavailable {
+	_, err = client.Tilesets.Deploy(ctx, "stores-live") // the edit was saved; this applies it
+}
+```
+
+A nil `Properties` takes every column; an empty non-nil slice, none. New layers reach a running tileset by restarting
+its worker; if that can't happen yet the change is saved and `Update` returns 503 `worker_unavailable`, which isn't
+retried. A taken name is 409 `conflict`; over the plan's tilesets or layers, 402 `plan_limit`.
+
+### Georeferenced maps
+
+Upload a scanned map, site plan or aerial photo, match points on it to coordinates, and publish it as raster tiles
+and a Cloud-Optimized GeoTIFF. Secret key only.
+
+```go
+f, _ := os.Open("harbour-1890.tif")
+defer f.Close()
+m, err := client.Georef.Upload(ctx, f, &mapsocket.GeorefUploadParams{Filename: "harbour-1890.tif", Name: "Harbour 1890"})
+m, err = client.Georef.Update(ctx, m.ID, &mapsocket.GeorefUpdateParams{
+	GCPs: []mapsocket.GeorefGCP{
+		{ID: "a", Pixel: [2]float64{412, 388}, LngLat: [2]float64{-9.1427, 38.7069}},
+		{ID: "b", Pixel: [2]float64{7511, 402}, LngLat: [2]float64{-9.1285, 38.7072}},
+		{ID: "c", Pixel: [2]float64{3920, 5610}, LngLat: [2]float64{-9.1360, 38.6981}},
+	},
+	Transform: mapsocket.TransformPolynomial1,
+})
+_, err = client.Georef.Publish(ctx, m.ID)
+wctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+defer cancel()
+m, err = client.Georef.WaitForPublish(wctx, m.ID, 0) // polls every 2 s until ready or failed
+
+body, err := client.Georef.Download(ctx, m.ID) // the warped GeoTIFF
+if err == nil {
+	defer body.Close()
+	out, _ := os.Create("harbour-1890-3857.tif")
+	defer out.Close()
+	_, err = io.Copy(out, body)
+}
+```
+
+`Upload` reads the image into memory (at most 200 MB, `MaxGeorefUploadBytes`; a larger one returns
+`payload_too_large` before anything is sent) and sends it as multipart/form-data, so that a 429 `rate_limited` can be
+retried with the same body. That's the only error an upload is retried after, since each upload makes a new map; it
+waits at least 15 minutes per attempt (one that times out may still have made a map: check `List`). `Image` (the preview, to place points on; divide its pixels by `PreviewScale`)
+and `Download` return an `io.ReadCloser` to read and close. They're retried only before the body starts; the client's
+timeout bounds the wait for the response, not the transfer, so bound a large download with the context. `Download` is
+404 `not_published` until the map has been published.
+
+### Elevation profiles
+
+```go
+p, err := client.ElevationProfile(ctx, &mapsocket.ElevationProfileParams{
+	Line:    mapsocket.NewLineString(mapsocket.LatLng{Latitude: 45.8326, Longitude: 6.8652}, mapsocket.LatLng{Latitude: 45.9237, Longitude: 6.8694}),
+	Samples: 50,
+})
+fmt.Println(p.Length, *p.Ascent, *p.Descent) // nil totals when no sample has data
+```
+
+`Line` (2–1,000 positions) or `Polyline` (a Google encoded polyline, `Precision` 5 or 6), not both; `Samples`
+(2–100, default 100) or `Spacing` in meters, not both. One API call per request.
+
+### Isochrone refreshes
+
+`Geofences.Refresh(ctx, tag, externalID)` recomputes one isochrone from its stored center, minutes and mode
+(`IsochroneComputedAt` says when it last was). `RefreshIsochrones` does up to 25 per call; pass `Next` back as `After`
+until it's empty:
+
+```go
+params := &mapsocket.RefreshIsochronesParams{Tag: "store", ComputedBefore: time.Now().AddDate(0, -1, 0)}
+for {
+	page, err := client.Geofences.RefreshIsochrones(ctx, params)
+	if err != nil {
+		return err
+	}
+	for _, f := range page.Failed {
+		log.Println(f.ExternalID, f.Error.Code) // keeps its old polygon
+	}
+	if page.Next == "" || (page.Stopped != "" && page.Stopped != mapsocket.RefreshStoppedTimeLimit) {
+		break // done, or out of allowance / routing down: try later
+	}
+	params.After = page.Next
+}
+```
+
+Each recompute is an API call and one of the project's 1,000 an hour (then 429 `rate_limited` with `RetryAfter`).
+Errors: 409 `CodeNotIsochrone`, `CodeGeofenceChanged` or `CodeRefreshRunning` (one bulk call per project at a time),
+502 `CodeRoutingUnavailable` (the polygon stays). Both are retried only after 429 `rate_limited`, never after a
+network error or 5xx, since the first attempt may have recomputed (and been charged for) isochrones. Each attempt of
+`Refresh` waits at least 30 seconds and of `RefreshIsochrones` at least 60 (the API works for up to 20 seconds, then
+finishes the isochrone it's on); `RefreshIsochronesParams.Timeout` changes it.
+
+### Trips with stops
+
+```go
+res, err := client.Trips.Create(ctx, &mapsocket.TripCreateParams{ // secret key
+	ExternalID: "route-7",
+	UserID:     "courier-118",
+	Stops: []mapsocket.TripStopInput{
+		{ExternalID: "drop-1", Location: mapsocket.NewPoint(38.7101, -9.1405)},
+		{GeofenceTag: "store", GeofenceExternalID: "baixa"},
+	},
+})
+fmt.Println(*res.Trip.CurrentStopIndex, res.Trip.Stops[0].Status)
+_, err = client.Trips.SkipStop(ctx, "route-7", 0) // the next stop becomes current
+```
+
+Up to 25 stops, each a geofence or a point (`Radius` in meters, default 100); the last one is the destination. As the
+user reaches each one, MapSocket sends `EventUserApproachingTripStop` and `EventUserArrivedAtTripStop`;
+`event.TripStopData()` decodes their `Data` (`StopIndex`, `StopCount`, `Stop`). `SkipStop` is retried only after 429
+`rate_limited`; 409 `CodeTripChanged` means the trip was restarted meanwhile.
+
 ## Options
 
 ```go
@@ -167,10 +302,15 @@ so `errors.Is(err, context.Canceled)` works.
 
 The client retries on its own, up to 3 times with exponential backoff and jitter, but only on 429 `rate_limited`
 (waiting for `Retry-After` when the API sends it), 502, 503, 504 and network errors. Other 4xx errors, including
-429 `monthly_quota_exceeded`, are returned immediately. Calls that aren't safe to send twice are retried only after
+429 `monthly_quota_exceeded`, are returned immediately, and so is a 429 whose `Retry-After` is over a minute (an
+hourly allowance used up), with `RetryAfter` set. Calls that aren't safe to send twice are retried only after
 429 `rate_limited`, which the API sends before doing anything: `Fraud.Attest` (its nonce is single use),
 `Datasets.Create`, `Datasets.AddColumn` and `Datasets.Import` (an append import sent twice would load the file
-twice). After a network error, timeout or 5xx the first attempt may have worked, so those errors are returned.
+twice), `Tilesets.Create`, `Georef.Upload`, `Georef.Publish`, `Trips.SkipStop`, `Geofences.Refresh` and
+`Geofences.RefreshIsochrones`.
+After a network error, timeout or 5xx the first attempt may have worked, so those errors are returned. A 503
+`worker_unavailable` (a tileset edit saved but not applied yet) is never retried. `Code*` constants name the codes
+the API returns, e.g. `mapsocket.CodeWorkerUnavailable`, `CodeNotPublished`, `CodeRefreshRunning`.
 
 ## Webhooks
 
