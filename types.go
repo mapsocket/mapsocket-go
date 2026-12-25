@@ -542,7 +542,7 @@ type Trip struct {
 	ProjectID                     string         `json:"projectId,omitempty"`
 	ExternalID                    string         `json:"externalId"`
 	UserID                        string         `json:"userId,omitempty"`
-	ExternalProjectID             *string        `json:"externalProjectId,omitempty"`
+	ExternalProjectID             *string        `json:"externalProjectId,omitempty"` // nil when the trip has none
 	ExternalTaskID                *string        `json:"externalTaskId,omitempty"`
 	Mode                          TravelMode     `json:"mode,omitempty"`
 	Status                        TripStatus     `json:"status"`

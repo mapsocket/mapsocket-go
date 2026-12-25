@@ -36,6 +36,10 @@ All notable changes to the MapSocket Go SDK are recorded here. The format follow
 - `Geofences.Refresh` and `Geofences.RefreshIsochrones`, both retried only after 429 `rate_limited` (every attempt
   is charged) and waiting at least 30 and 60 seconds per attempt (`RefreshIsochronesParams.Timeout`), and
   `Geofence.IsochroneComputedAt`.
+- Filters: `TripListParams.ExternalProjectID` and `ExternalTaskID` (`GET /v1/trips`), and
+  `EventListParams.TripID` (one trip's events, by its MapSocket id), `ExternalProjectID` and `ExternalTaskID` (events
+  at a geofence, or on a trip, with your project and/or task id).
+- `CodeTaskTaken` (`task_taken`, 409): another active trip, or another geofence, already has the project + task pair.
 - Trips with stops: `TripCreateParams.Stops` (`TripStopInput`), `Trip.Stops`, `Trip.CurrentStopIndex`,
   `Trip.StopCount` (in events), `TripStop` and `Trips.SkipStop` (retried only after 429 `rate_limited`).
 - `EventUserApproachingTripStop` and `EventUserArrivedAtTripStop`, `TripStopEventData` and `Event.TripStopData`.

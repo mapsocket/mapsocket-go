@@ -282,6 +282,25 @@ user reaches each one, MapSocket sends `EventUserApproachingTripStop` and `Event
 `event.TripStopData()` decodes their `Data` (`StopIndex`, `StopCount`, `Stop`). `SkipStop` is retried only after 429
 `rate_limited`; 409 `CodeTripChanged` means the trip was restarted meanwhile.
 
+### Trip project and task ids
+
+```go
+res, err := client.Trips.Create(ctx, &mapsocket.TripCreateParams{
+	ExternalID:        "order-1041",
+	UserID:            "courier-118",
+	ExternalProjectID: mapsocket.String("proj-17"),
+	ExternalTaskID:    mapsocket.String("task-204"),
+})
+trips, err := client.Trips.List(ctx, &mapsocket.TripListParams{ExternalProjectID: "proj-17"})
+events, err := client.Events.List(ctx, &mapsocket.EventListParams{TripID: res.Trip.ID})
+```
+
+Your own project and task ids, 1–128 characters each, both or neither. A project + task pair can have one active
+trip: starting another user's trip for it while one is still active is a 409 `CodeTaskTaken` (completed, canceled and
+expired trips don't count). `Trip.ExternalProjectID` and `ExternalTaskID` are nil when the trip has none; trip events
+carry them in `Event.Trip` when set. `EventListParams.TripID` is the trip's MapSocket id, not your `ExternalID`, and
+`EventListParams.ExternalProjectID` / `ExternalTaskID` match events at a geofence or on a trip with them.
+
 ## Options
 
 ```go

@@ -18,10 +18,15 @@ type EventListParams struct {
 	UserID             string
 	GeofenceTag        string
 	GeofenceExternalID string
-	Verification       Verification
-	CreatedAfter       time.Time
-	CreatedBefore      time.Time
-	Limit              int // default 100, max 1000
+	// ExternalProjectID and ExternalTaskID: events at a geofence, or on a trip, with your project and/or task id.
+	ExternalProjectID string
+	ExternalTaskID    string
+	// TripID: one trip's events, by its MapSocket id (Trip.ID, a UUID; not your ExternalID).
+	TripID        string
+	Verification  Verification
+	CreatedAfter  time.Time
+	CreatedBefore time.Time
+	Limit         int // default 100, max 1000
 }
 
 // List returns events, newest first: GET /v1/events.
@@ -36,6 +41,9 @@ func (s *EventsService) List(ctx context.Context, params *EventListParams) ([]Ev
 		q.str("userId", p.UserID)
 		q.str("geofenceTag", p.GeofenceTag)
 		q.str("geofenceExternalId", p.GeofenceExternalID)
+		q.str("externalProjectId", p.ExternalProjectID)
+		q.str("externalTaskId", p.ExternalTaskID)
+		q.str("tripId", p.TripID)
 		q.str("verification", string(p.Verification))
 		q.time("createdAfter", p.CreatedAfter)
 		q.time("createdBefore", p.CreatedBefore)
