@@ -214,7 +214,7 @@ if err == nil {
 `Upload` reads the image into memory (at most 200 MB, `MaxGeorefUploadBytes`; a larger one returns
 `payload_too_large` before anything is sent) and sends it as multipart/form-data, so that a 429 `rate_limited` can be
 retried with the same body. That's the only error an upload is retried after, since each upload makes a new map; it
-waits at least 10 minutes per attempt. `Image` (the preview, to place points on; divide its pixels by `PreviewScale`)
+waits at least 15 minutes per attempt (one that times out may still have made a map: check `List`). `Image` (the preview, to place points on; divide its pixels by `PreviewScale`)
 and `Download` return an `io.ReadCloser` to read and close. They're retried only before the body starts; the client's
 timeout bounds the wait for the response, not the transfer, so bound a large download with the context. `Download` is
 404 `not_published` until the map has been published.
@@ -300,7 +300,8 @@ so `errors.Is(err, context.Canceled)` works.
 
 The client retries on its own, up to 3 times with exponential backoff and jitter, but only on 429 `rate_limited`
 (waiting for `Retry-After` when the API sends it), 502, 503, 504 and network errors. Other 4xx errors, including
-429 `monthly_quota_exceeded`, are returned immediately. Calls that aren't safe to send twice are retried only after
+429 `monthly_quota_exceeded`, are returned immediately, and so is a 429 whose `Retry-After` is over a minute (an
+hourly allowance used up), with `RetryAfter` set. Calls that aren't safe to send twice are retried only after
 429 `rate_limited`, which the API sends before doing anything: `Fraud.Attest` (its nonce is single use),
 `Datasets.Create`, `Datasets.AddColumn` and `Datasets.Import` (an append import sent twice would load the file
 twice), `Tilesets.Create`, `Georef.Upload`, `Georef.Publish`, `Trips.SkipStop` and `Geofences.RefreshIsochrones`.

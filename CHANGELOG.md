@@ -33,8 +33,8 @@ All notable changes to the MapSocket Go SDK are recorded here. The format follow
   with the client's timeout bounding only the wait for the response. `Upload` and `Publish` are retried only after
   429 `rate_limited`.
 - `client.ElevationProfile` (`POST /v1/elevation/profile`), `LineString` and `NewLineString`.
-- `Geofences.Refresh` and `Geofences.RefreshIsochrones` (retried only after 429 `rate_limited`), and
-  `Geofence.IsochroneComputedAt`.
+- `Geofences.Refresh` (usual retries) and `Geofences.RefreshIsochrones` (retried only after 429 `rate_limited`),
+  and `Geofence.IsochroneComputedAt`.
 - Trips with stops: `TripCreateParams.Stops` (`TripStopInput`), `Trip.Stops`, `Trip.CurrentStopIndex`,
   `Trip.StopCount` (in events), `TripStop` and `Trips.SkipStop` (retried only after 429 `rate_limited`).
 - `EventUserApproachingTripStop` and `EventUserArrivedAtTripStop`, `TripStopEventData` and `Event.TripStopData`.
@@ -46,6 +46,8 @@ All notable changes to the MapSocket Go SDK are recorded here. The format follow
 ### Changed
 
 - 503 `worker_unavailable` is never retried: the API answers it after saving the change.
+- A 429 whose `Retry-After` is over 60 seconds is returned instead of slept through, as the JavaScript and Python
+  SDKs do; isochrone recomputes answer one with up to an hour once the project's hourly allowance is used.
 
 ## [0.4.0] - 2026-12-25
 

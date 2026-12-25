@@ -23,8 +23,9 @@ const MaxGeorefUploadBytes = 200 << 20
 var georefUploadLimit int64 = MaxGeorefUploadBytes
 
 const (
-	// georefUploadTimeout is the least each upload attempt waits: the time the API gives an image to arrive.
-	georefUploadTimeout = 10 * time.Minute
+	// georefUploadTimeout is the least each upload attempt waits: the API waits up to a minute for the project's
+	// previous upload, gives the image 10 minutes to arrive, then reads it.
+	georefUploadTimeout = 15 * time.Minute
 	// defaultPublishPoll is how often WaitForPublish asks by default.
 	defaultPublishPoll = 2 * time.Second
 )
@@ -127,7 +128,7 @@ type GeorefUploadParams struct {
 	Filename string
 	// Name is the map's name (at most 120 characters); default Filename without its extension.
 	Name string
-	// Timeout bounds each attempt. Default the client's timeout or 10 minutes, whichever is longer.
+	// Timeout bounds each attempt. Default the client's timeout or 15 minutes, whichever is longer.
 	Timeout time.Duration
 }
 
@@ -190,7 +191,8 @@ func (s *GeorefService) List(ctx context.Context) ([]GeorefMap, error) {
 //
 // The image is read into memory first, up to MaxGeorefUploadBytes (200 MB; a larger one is refused with
 // CodePayloadTooLarge before anything is sent), so that a 429 rate_limited can be retried with the same body. That's
-// the only error it's retried after: each upload makes a new map. Errors: 402 plan_limit over the plan's maps, 400 for
+// the only error it's retried after: each upload makes a new map, and one that timed out on the client may still have
+// made one, so check List before uploading again. Errors: 402 plan_limit over the plan's maps, 400 for
 // anything that isn't one of those images, 503 busy while another upload to the project is arriving.
 func (s *GeorefService) Upload(ctx context.Context, image io.Reader, params *GeorefUploadParams) (*GeorefMap, error) {
 	if image == nil {

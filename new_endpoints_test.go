@@ -203,12 +203,20 @@ func TestRefreshIsochronesRetriesOnlyAfterRateLimited(t *testing.T) {
 		t.Errorf("429: err = %v, %d calls", err, calls.Load())
 	}
 	// Past the hourly allowance the wait is too long to sleep through: it's returned with RetryAfter.
-	c, _ = newTest(t, func(w http.ResponseWriter, r *http.Request) {
+	calls.Store(0)
+	c, waits = newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		w.Header().Set("Retry-After", "1800")
 		apiError(w, 429, CodeRateLimited, "Recompute budget used up.")
 	})
 	if _, err := c.Geofences.RefreshIsochrones(ctx, nil); !errors.As(err, &e) || e.Code != CodeRateLimited || e.RetryAfter != 1800*time.Second {
 		t.Errorf("long 429: err = %#v", err)
+	}
+	if _, err := c.Geofences.Refresh(ctx, "store", "a"); !errors.As(err, &e) || e.RetryAfter != 1800*time.Second {
+		t.Errorf("long 429 on Refresh: err = %#v", err)
+	}
+	if calls.Load() != 2 || len(*waits) != 0 {
+		t.Errorf("long 429: %d calls, waits %v", calls.Load(), *waits)
 	}
 }
 

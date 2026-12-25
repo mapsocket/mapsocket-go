@@ -33,9 +33,11 @@ const (
 	// DefaultMaxRetries is how many times a retryable failure is retried.
 	DefaultMaxRetries = 3
 
-	userAgent       = "mapsocket-go/" + Version
-	baseBackoff     = 500 * time.Millisecond
-	maxBackoff      = 8 * time.Second
+	userAgent   = "mapsocket-go/" + Version
+	baseBackoff = 500 * time.Millisecond
+	maxBackoff  = 8 * time.Second
+	// maxRetryAfter is the longest Retry-After slept through; a longer one is returned with RetryAfter set.
+	maxRetryAfter   = 60 * time.Second
 	maxErrorBodyLen = 1 << 16
 )
 
@@ -244,6 +246,9 @@ func (c *Client) retryable(err error, attempt int, unsafe bool) (time.Duration, 
 	case e.Status == http.StatusTooManyRequests && (e.Code == CodeRateLimited || e.Code == ""):
 	case e.Status == http.StatusBadGateway, e.Status == http.StatusServiceUnavailable, e.Status == http.StatusGatewayTimeout:
 	default:
+		return 0, false
+	}
+	if e.RetryAfter > maxRetryAfter {
 		return 0, false
 	}
 	if e.RetryAfter > 0 {
