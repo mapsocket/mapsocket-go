@@ -245,7 +245,8 @@ func (s *GeofencesService) Check(ctx context.Context, params *GeofenceCheckParam
 	return out.Results, nil
 }
 
-// GeofenceCheckResult says whether a point is inside one geofence.
+// GeofenceCheckResult says whether a point is inside one geofence. Geofence has what the batch check's GeofenceRef
+// has: ID, Tag, ExternalID, Description, and ExternalProjectID / ExternalTaskID only when the geofence has them.
 type GeofenceCheckResult struct {
 	Inside   bool      `json:"inside"`
 	Distance float64   `json:"distance"` // meters to the edge

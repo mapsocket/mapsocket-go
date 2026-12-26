@@ -136,3 +136,30 @@ func TestGeofenceTaskIDs(t *testing.T) {
 		t.Errorf("list:\n got %s\nwant %s", got[1], want)
 	}
 }
+
+func TestCheckOneTaskIDs(t *testing.T) {
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/z1/") {
+			_, _ = io.WriteString(w, `{"inside":true,"distance":0,"geofence":{"id":"g1","tag":"zone","externalId":"z1",
+				"externalProjectId":"proj-17","externalTaskId":"task-204","description":""}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"inside":false,"distance":212.4,"geofence":{"id":"g2","tag":"zone","externalId":"z2","description":""}}`)
+	})
+	ctx := context.Background()
+	one, err := c.Geofences.CheckOne(ctx, "zone", "z1", 41.4, 2.1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := one.Geofence; g == nil || g.ExternalProjectID == nil || *g.ExternalProjectID != "proj-17" ||
+		g.ExternalTaskID == nil || *g.ExternalTaskID != "task-204" {
+		t.Errorf("geofence = %+v", one.Geofence)
+	}
+	other, err := c.Geofences.CheckOne(ctx, "zone", "z2", 41.4, 2.1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Inside || other.Geofence == nil || other.Geofence.ExternalProjectID != nil || other.Geofence.ExternalTaskID != nil {
+		t.Errorf("result = %+v, geofence = %+v", other, other.Geofence)
+	}
+}
