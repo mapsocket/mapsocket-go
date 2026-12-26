@@ -41,6 +41,9 @@ const (
 	CodeRoutingNotConfigured = "routing_not_configured" // 501
 	// Trips with stops.
 	CodeTripChanged = "trip_changed" // 409: the trip was restarted or deleted meanwhile; load it and retry
+	// CodeTaskTaken: 409, another active trip (or another geofence) already has the ExternalProjectID +
+	// ExternalTaskID pair.
+	CodeTaskTaken = "task_taken"
 	// Device attestation (Fraud.Challenge, Fraud.Attest).
 	CodeAttestationOff           = "attestation_off"            // 409: attestation is off in the project's fraud settings
 	CodeAttestationNotConfigured = "attestation_not_configured" // 409: the platform's app isn't set up

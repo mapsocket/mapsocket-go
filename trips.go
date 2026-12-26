@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// TripsService is client.Trips. Create and Update also work with a publishable key (except for trips with stops);
-// the rest need a secret key.
+// TripsService is client.Trips. Create and Update also work with a publishable key (except for trips with stops or
+// with ExternalProjectID and ExternalTaskID); the rest need a secret key.
 type TripsService struct{ c *Client }
 
 // TripCreateParams starts a trip. ExternalID and UserID are required; the destination tag and externalId go
@@ -24,8 +24,12 @@ type TripCreateParams struct {
 	ApproachingThreshold          *int           `json:"approachingThreshold,omitempty"` // ETA minutes, 1–120
 	ScheduledArrivalAt            *time.Time     `json:"scheduledArrivalAt,omitempty"`
 	Metadata                      map[string]any `json:"metadata,omitempty"`
-	ExternalProjectID             *string        `json:"externalProjectId,omitempty"`
-	ExternalTaskID                *string        `json:"externalTaskId,omitempty"`
+	// ExternalProjectID and ExternalTaskID (secret key only; a publishable key gets 403 secret_key_required) are your
+	// own project and task ids, 1–128 characters each: set both or neither. A project + task pair can have one active
+	// trip: starting another user's trip for it while one is still active is a 409 task_taken (completed, canceled
+	// and expired trips don't count). Trip events carry them.
+	ExternalProjectID *string `json:"externalProjectId,omitempty"`
+	ExternalTaskID    *string `json:"externalTaskId,omitempty"`
 	// Stops (secret key; a publishable key gets 403 secret_key_required): 1–25 stops in order, instead of the
 	// destination tag and externalId. The last stop is the destination.
 	Stops []TripStopInput `json:"stops,omitempty"`
@@ -80,7 +84,9 @@ type TripListParams struct {
 	ExternalID                    string
 	DestinationGeofenceTag        string
 	DestinationGeofenceExternalID string
-	Delayed                       bool // only trips behind their scheduled arrival
+	ExternalProjectID             string // only trips with your project id
+	ExternalTaskID                string // only trips with your task id
+	Delayed                       bool   // only trips behind their scheduled arrival
 	CreatedAfter                  time.Time
 	CreatedBefore                 time.Time
 	Limit                         int // default 500, max 1000
@@ -99,6 +105,8 @@ func (s *TripsService) List(ctx context.Context, params *TripListParams) ([]Trip
 		q.str("externalId", p.ExternalID)
 		q.str("destinationGeofenceTag", p.DestinationGeofenceTag)
 		q.str("destinationGeofenceExternalId", p.DestinationGeofenceExternalID)
+		q.str("externalProjectId", p.ExternalProjectID)
+		q.str("externalTaskId", p.ExternalTaskID)
 		if p.Delayed {
 			q.str("delayed", "true")
 		}
