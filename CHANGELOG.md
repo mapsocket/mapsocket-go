@@ -5,6 +5,8 @@ All notable changes to the MapSocket Go SDK are recorded here. The format follow
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-26
+
 ### Added
 
 - `client.Datasets` for hosted datasets, secret key: `List`, `Create`, `Get`, `Update` (rename or describe,
