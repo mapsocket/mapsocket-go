@@ -82,7 +82,7 @@ More in [`examples/`](examples).
 | `client.Beacons` | `List`, `Create`, `Get`, `Upsert`, `Delete` |
 | `client.Places` | `List`, `Create`, `Delete` (your custom places) |
 | `client.Fraud` | `Check` (`POST /v1/fraud/check`, paid plans), `GetUser` (`GET /v1/fraud/users/{userId}`), `ListSignals` (`GET /v1/fraud/signals`), `Block`, `Unblock`, `Challenge` (`POST /v1/fraud/challenge`), `Attest` (`POST /v1/fraud/attest`) |
-| `client.Datasets` | `List`, `Create`, `Get`, `Update`, `Delete`, `AddColumn`, `DropColumn`, `ListFeatures`, `EachFeature`, `GetFeature`, `PutFeature`, `DeleteFeature`, `WriteFeatures`, `Import`, `GetImport`, `ListImports`, `WaitForImport`, `Export` (`/v1/datasets…`, hosted datasets) |
+| `client.Datasets` | `List`, `Create`, `Get`, `Update`, `Delete`, `AddColumn`, `DropColumn`, `ListFeatures`, `EachFeature`, `GetFeature`, `PutFeature`, `PatchFeature`, `DeleteFeature`, `WriteFeatures`, `Import`, `GetImport`, `ListImports`, `WaitForImport`, `Export` (`/v1/datasets…`, hosted datasets) |
 | `client.Tilesets` | `List`, `Create`, `Get`, `Update`, `Delete`, `Deploy` (`/v1/tilesets…`, tilesets over hosted datasets) |
 | `client.Georef` | `List`, `Upload`, `Get`, `Update`, `Publish`, `WaitForPublish`, `Delete`, `Image`, `Download` (`/v1/georef/maps…`, georeferenced image maps) |
 
@@ -117,9 +117,10 @@ that may have reached the API (a network error, timeout or 5xx), only after 429 
 
 ### Hosted datasets
 
-`client.Datasets` holds your own features (GeoJSON with your own id), stored by MapSocket and served as live tiles by
-[tilesets](#tilesets); tiles follow every write. Every dataset call needs a secret key (a publishable key
-gets 403 `secret_key_required`). Datasets are named in paths, like geofence tags.
+`client.Datasets` holds your own features (GeoJSON with your own id), stored by MapSocket and served as live tiles,
+by the dataset itself (`Tiles`) or by [tilesets](#tilesets); tiles follow every write. Every dataset call needs a
+secret key (a publishable key gets 403 `secret_key_required`; an account without hosted datasets, 403
+`hosted_datasets_unavailable`). Datasets are named in paths, like geofence tags.
 
 ```go
 _, err := client.Datasets.Create(ctx, &mapsocket.DatasetCreateParams{
@@ -132,6 +133,9 @@ _, err = client.Datasets.WriteFeatures(ctx, "stores", &mapsocket.WriteFeaturesPa
 })
 err = client.Datasets.EachFeature(ctx, "stores", &mapsocket.DatasetFeatureListParams{BBox: &[4]float64{2, 48, 3, 49}},
 	func(f *mapsocket.DatasetFeature) error { fmt.Println(f.ID); return nil })
+_, err = client.Datasets.PatchFeature(ctx, "stores", "store-17", &mapsocket.FeaturePatch{
+	Properties: map[string]any{"status": "closed"}, // named properties are set (nil clears one), the rest kept
+})
 
 f, _ := os.Open("shops.csv")
 defer f.Close()
@@ -149,6 +153,33 @@ context. `WriteFeatures` takes up to 1000 upserts and deletes together, in one t
 an integer id is the same as its decimal string, and JSON numbers decode into it. Ids and names of `.` or `..` are
 refused with `invalid_request` before anything is sent (URLs resolve them, escaped or not, so the request would reach
 another endpoint); `DeleteFeature` deletes such an id in a batch instead. Everything else in a path is escaped.
+
+`ListFeatures`, `EachFeature` and `Export` take `BBox`, `Filters` and `Properties`; `ListFeatures` also counts:
+
+```go
+page, err := client.Datasets.ListFeatures(ctx, "stores", &mapsocket.DatasetFeatureListParams{
+	Filters: []mapsocket.FeatureFilter{
+		{Column: "status", Op: mapsocket.FilterIn, Values: []any{"open", "soon"}},
+		{Column: "opened", Op: mapsocket.FilterGte, Value: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
+	},
+	Properties: []string{"status"}, // only these columns; an empty slice for none
+	Count:      true,               // or CountOnly, for the count and no features
+})
+fmt.Println(*page.Count, page.CountCapped) // capped at 100,000
+```
+
+A `FeatureFilter` is `column:op:value` on one of the dataset's columns, with ops `FilterEq`, `FilterNe` (no value
+matches too), `FilterLt`, `FilterLte`, `FilterGt`, `FilterGte`, `FilterIn` (`Values`, at most 100), `FilterPrefix` and
+`FilterContains` (text, case-insensitive), `FilterIsNull` and `FilterNotNull`; at most 10 per call, all applied. Values
+take the column's type: strings, numbers, bools and `time.Time`. A bad filter is 400 `invalid_filter`, an unknown
+property 400 `invalid_properties`, a filtered read past 8 s 400 `filter_too_broad`, and too many at once 503
+`reads_busy` (retried). `WriteFeatures` takes `Patch` items too (each with its `ID`), alongside `Upsert` and `Delete`.
+
+Set `Tiles` on `DatasetCreateParams`, or `Tiles: mapsocket.Bool(true)` on `DatasetUpdateParams`, and the dataset
+serves its own tiles: one layer named after it, with every column and `external_id`, to any key of the project
+(publishable keys in browsers too). `Dataset.TileJSONURL`, `TileURL` and `EventsURL` are nil while it's off. A
+tileset is the way to serve only some columns. `TilesStatus` is `TilesOff`, `TilesLive` or `TilesQuarantined` (paused
+after crashes of the tile server, until `TilesQuarantinedUntil`, with `TilesStatusReason`).
 
 ### Tilesets
 
@@ -178,7 +209,8 @@ if errors.As(err, &e) && e.Code == mapsocket.CodeWorkerUnavailable {
 
 A nil `Properties` takes every column; an empty non-nil slice, none. New layers reach a running tileset by restarting
 its worker; if that can't happen yet the change is saved and `Update` returns 503 `worker_unavailable`, which isn't
-retried. A taken name is 409 `conflict`; over the plan's tilesets or layers, 402 `plan_limit`.
+retried. A taken name is 409 `conflict`; over the plan's tilesets or layers, 402 `plan_limit`. `Tileset.TilesStatus`
+is `TilesLive` or `TilesQuarantined` (as for datasets), and empty while the tileset isn't live.
 
 ### Georeferenced maps
 

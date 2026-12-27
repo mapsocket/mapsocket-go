@@ -5,6 +5,25 @@ All notable changes to the MapSocket Go SDK are recorded here. The format follow
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-27
+
+### Added
+
+- Datasets' own tiles: `DatasetCreateParams.Tiles` and `DatasetUpdateParams.Tiles` turn them on and off, and
+  `Dataset.Tiles`, `TilesStatus`, `TilesStatusReason`, `TilesQuarantinedUntil`, `TileJSONURL`, `TileURL` and
+  `EventsURL` (nil while off) describe them. `Dataset.FeaturesURL` is the dataset's GeoJSON endpoint.
+- `TilesStatus` with `TilesOff`, `TilesLive` and `TilesQuarantined`, and `Tileset.TilesStatus`,
+  `TilesStatusReason` and `TilesQuarantinedUntil`.
+- Feature queries: `DatasetFeatureListParams.Filters` (`FeatureFilter`, `FilterOp` and the `Filter*` ops),
+  `Properties`, `Count` and `CountOnly`, and `DatasetFeaturePage.Count` and `CountCapped`. `EachFeature` takes the
+  filters and leaves out the count.
+- `DatasetExportParams.BBox`, `Filters` and `Properties`.
+- `Datasets.PatchFeature` (`PATCH /v1/datasets/{name}/features/{id}`) and `WriteFeaturesParams.Patch`, with
+  `FeaturePatch`: named properties set (nil clears one), the rest kept; a geometry replaces the one there.
+- `TrackedUser.RecordedAt`.
+- Error codes `CodeHostedDatasetsUnavailable`, `CodeInvalidDataset`, `CodeInvalidFeature`, `CodeWriteConflict`,
+  `CodeInvalidFilter`, `CodeInvalidProperties`, `CodeFilterTooBroad` and `CodeReadsBusy`.
+
 ## [0.5.0] - 2026-12-26
 
 ### Added

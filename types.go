@@ -459,8 +459,11 @@ type TrackedUser struct {
 	Trip        *Trip          `json:"trip,omitempty"`
 	Metadata    map[string]any `json:"metadata,omitempty"`
 	LastSeenAt  *Time          `json:"lastSeenAt,omitempty"`
-	UpdatedAt   *Time          `json:"updatedAt,omitempty"`
-	CreatedAt   *Time          `json:"createdAt,omitempty"`
+	// RecordedAt is when the stored location was recorded: its fix's TrackParams.RecordedAt, or when it reached the
+	// API without one. Nil without a location. LastSeenAt is server time.
+	RecordedAt *Time `json:"recordedAt,omitempty"`
+	UpdatedAt  *Time `json:"updatedAt,omitempty"`
+	CreatedAt  *Time `json:"createdAt,omitempty"`
 	// Distance is meters from the search point; set by Users.Search only.
 	Distance *float64 `json:"distance,omitempty"`
 }

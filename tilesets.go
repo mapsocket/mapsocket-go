@@ -93,11 +93,17 @@ type Tileset struct {
 	Status        TilesetStatus `json:"status"`
 	StatusMessage *string       `json:"statusMessage"`
 	// TileJSONURL is what to give a map, with a publishable key (?key=pk_live_…).
-	TileJSONURL  string `json:"tileJsonUrl"`
-	TileURL      string `json:"tileUrl"`
-	EventsURL    string `json:"eventsUrl"`
-	LastUpdateAt Time   `json:"lastUpdateAt"`
-	CreatedAt    Time   `json:"createdAt"`
+	TileJSONURL string `json:"tileJsonUrl"`
+	TileURL     string `json:"tileUrl"`
+	EventsURL   string `json:"eventsUrl"`
+	// TilesStatus is TilesLive or TilesQuarantined, and "" (null) while Status isn't TilesetLive.
+	TilesStatus TilesStatus `json:"tilesStatus"`
+	// TilesStatusReason says why, and until when, while TilesQuarantined; nil otherwise.
+	TilesStatusReason *string `json:"tilesStatusReason"`
+	// TilesQuarantinedUntil is set while TilesQuarantined; zero otherwise.
+	TilesQuarantinedUntil Time `json:"tilesQuarantinedUntil"`
+	LastUpdateAt          Time `json:"lastUpdateAt"`
+	CreatedAt             Time `json:"createdAt"`
 }
 
 // ErrorDetail is an error the API reports inside a successful response.

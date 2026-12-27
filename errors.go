@@ -24,7 +24,18 @@ const (
 	CodeConflict        = "conflict"          // 409: the name is taken (Tilesets.Create)
 	CodePayloadTooLarge = "payload_too_large" // 413, or refused by the SDK: an image over 200 MB (Georef.Upload)
 	// Hosted datasets and tilesets.
-	CodeDatasetInUse   = "dataset_in_use"  // 409: renaming or deleting a dataset a tileset uses
+	CodeDatasetInUse = "dataset_in_use" // 409: renaming or deleting a dataset a tileset uses
+	// CodeHostedDatasetsUnavailable: 403 from every Datasets and Tilesets call while the account has no hosted
+	// datasets.
+	CodeHostedDatasetsUnavailable = "hosted_datasets_unavailable"
+	CodeInvalidDataset            = "invalid_dataset"    // 400: a dataset's geometry type, columns or tiles
+	CodeInvalidFeature            = "invalid_feature"    // 400: a feature or patch of a write; nothing was written
+	CodeWriteConflict             = "write_conflict"     // 409: another call was writing the same features; retry it
+	CodeInvalidFilter             = "invalid_filter"     // 400: a FeatureFilter's column, op or value
+	CodeInvalidProperties         = "invalid_properties" // 400: Properties names a column the dataset doesn't have
+	CodeFilterTooBroad            = "filter_too_broad"   // 400: a filtered read or count ran past 8 s
+	// CodeReadsBusy: 503, too many filtered reads at once (one per project); retried after Retry-After.
+	CodeReadsBusy      = "reads_busy"
 	CodeInvalidTileset = "invalid_tileset" // 400
 	CodeDashboardOnly  = "dashboard_only"  // 400: a tile source over your own database, managed in the dashboard
 	// CodeWorkerUnavailable: 503 from Tilesets.Update, the change was saved but the tileset's worker couldn't take it
