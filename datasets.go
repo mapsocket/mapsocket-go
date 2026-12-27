@@ -10,12 +10,13 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
-// DatasetsService is client.Datasets: hosted datasets, your features stored by MapSocket and served as live tiles
-// by tilesets made in the dashboard. Every method needs a secret key. Datasets are named in paths, features by
-// your own id.
+// DatasetsService is client.Datasets: hosted datasets, your features stored by MapSocket and served as live tiles,
+// by the dataset itself (Tiles) or by tilesets. Every method needs a secret key; without hosted datasets on the
+// account each answers 403 CodeHostedDatasetsUnavailable. Datasets are named in paths, features by your own id.
 type DatasetsService struct{ c *Client }
 
 // longTimeout is the least each attempt of an upload or export waits (or the client's timeout, if it's longer).
@@ -44,6 +45,17 @@ const (
 	DatasetPolygon    DatasetGeometryType = "Polygon"
 )
 
+// TilesStatus is whether a dataset's or tileset's tiles are served.
+type TilesStatus string
+
+const (
+	TilesOff  TilesStatus = "off"  // a dataset's Tiles is false (datasets only)
+	TilesLive TilesStatus = "live" // served
+	// TilesQuarantined: paused after crashes of the tile server (tile requests answer 503 source_quarantined), until
+	// TilesQuarantinedUntil; TilesStatusReason says why.
+	TilesQuarantined TilesStatus = "quarantined"
+)
+
 // DatasetColumn is a column of a dataset.
 type DatasetColumn struct {
 	Name string            `json:"name"`
@@ -52,8 +64,25 @@ type DatasetColumn struct {
 
 // Dataset is a hosted dataset.
 type Dataset struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// FeaturesURL is the dataset's GeoJSON endpoint, GET /v1/datasets/{name}/features (a secret key).
+	FeaturesURL string `json:"featuresUrl"`
+	// Tiles: the dataset serves its own live vector tiles, one layer named after it with every column and
+	// external_id, to any key of the project (publishable keys in browsers too). Off by default; a tileset serves
+	// only some columns.
+	Tiles bool `json:"tiles"`
+	// TilesStatus is TilesOff, TilesLive or TilesQuarantined.
+	TilesStatus TilesStatus `json:"tilesStatus"`
+	// TilesStatusReason says why, and until when, while TilesQuarantined; nil otherwise.
+	TilesStatusReason *string `json:"tilesStatusReason"`
+	// TilesQuarantinedUntil is set while TilesQuarantined; zero otherwise.
+	TilesQuarantinedUntil Time `json:"tilesQuarantinedUntil"`
+	// TileJSONURL, TileURL ({z}/{x}/{y}.pbf) and EventsURL (the live update stream) are the dataset's own tiles,
+	// for a publishable key (?key=pk_live_…) within its allowed origins; nil while Tiles is off.
+	TileJSONURL *string `json:"tileJsonUrl"`
+	TileURL     *string `json:"tileUrl"`
+	EventsURL   *string `json:"eventsUrl"`
 	Description *string `json:"description"`
 	// GeometryType is nil for mixed geometry.
 	GeometryType *DatasetGeometryType `json:"geometryType"`
@@ -76,13 +105,19 @@ type DatasetCreateParams struct {
 	Description  *string             `json:"description,omitempty"`
 	// Columns: up to 50. Names can't start with _; id, external_id, geom and updated_at are reserved.
 	Columns []DatasetColumn `json:"columns,omitempty"`
+	// Tiles turns on the dataset's own tiles (Dataset.Tiles). Default off.
+	Tiles bool `json:"tiles,omitempty"`
 }
 
-// DatasetUpdateParams renames a dataset or changes its description. Nil fields are left as they are.
+// DatasetUpdateParams renames a dataset, changes its description or turns its tiles on or off. Nil fields are left
+// as they are.
 type DatasetUpdateParams struct {
 	// Name is refused with 409 dataset_in_use while a tileset uses the dataset.
 	Name        *string `json:"name,omitempty"`
 	Description *string `json:"description,omitempty"`
+	// Tiles turns the dataset's own tiles on (Bool(true)) or off (Bool(false)). Off, its tile URLs answer 404
+	// dataset_tiles_off at once.
+	Tiles *bool `json:"tiles,omitempty"`
 	// ClearDescription sends description: null, removing it.
 	ClearDescription bool `json:"-"`
 }
@@ -144,10 +179,23 @@ func (f FeatureInput) MarshalJSON() ([]byte, error) {
 	}{"Feature", plain(f)})
 }
 
+// FeaturePatch changes a feature in place: the properties it names are set (a nil value clears one) and the rest
+// kept; a Geometry replaces the one there. A batch item needs ID; Datasets.PatchFeature uses its id argument.
+type FeaturePatch struct {
+	ID FeatureID `json:"id,omitempty"`
+	// Geometry is any GeoJSON geometry in WGS84, as in FeatureInput; nil keeps the one there.
+	Geometry   any            `json:"geometry,omitempty"`
+	Properties map[string]any `json:"properties,omitempty"`
+}
+
 // DatasetFeaturePage is one page of features.
 type DatasetFeaturePage struct {
 	Type     string           `json:"type"` // "FeatureCollection"
 	Features []DatasetFeature `json:"features"`
+	// Count is how many features match the BBox and Filters, whatever the cursor; set only with Count or
+	// CountOnly. It stops past 100,000, with CountCapped true; with no BBox or Filters it's the dataset's exact count.
+	Count       *int64 `json:"count"`
+	CountCapped bool   `json:"countCapped"`
 	// NextCursor goes in DatasetFeatureListParams.Cursor for the next page; "" on the last one.
 	NextCursor string `json:"-"`
 }
@@ -176,32 +224,138 @@ func (p *DatasetFeaturePage) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// FilterOp is how a FeatureFilter compares a column.
+type FilterOp string
+
+const (
+	FilterEq  FilterOp = "eq"
+	FilterNe  FilterOp = "ne" // features with no value match too
+	FilterLt  FilterOp = "lt" // lt, lte, gt and gte: not on boolean columns
+	FilterLte FilterOp = "lte"
+	FilterGt  FilterOp = "gt"
+	FilterGte FilterOp = "gte"
+	FilterIn  FilterOp = "in" // any of Values
+	// FilterPrefix and FilterContains: text columns only, case-insensitive, % and _ taken literally.
+	FilterPrefix   FilterOp = "prefix"
+	FilterContains FilterOp = "contains"
+	FilterIsNull   FilterOp = "isnull" // no value
+	FilterNotNull  FilterOp = "notnull"
+)
+
+// FeatureFilter keeps the features whose Column (one of the dataset's columns) compares to Value by Op. It's sent as
+// filter=column:op:value. An unknown column or op, or a value that isn't the column's type, is 400
+// CodeInvalidFilter.
+type FeatureFilter struct {
+	Column string
+	Op     FilterOp
+	// Value is the column's type: a string, an integer, a float, a bool or a time.Time (sent as RFC 3339, in the
+	// years 1 to 9999). Not used by FilterIn, FilterIsNull and FilterNotNull.
+	Value any
+	// Values are FilterIn's, at most 100. Commas and backslashes in them are escaped for you.
+	Values []any
+}
+
+// String is the filter as the API takes it: column:op[:value].
+func (f FeatureFilter) String() string {
+	head := f.Column + ":" + string(f.Op)
+	switch f.Op {
+	case FilterIsNull, FilterNotNull:
+		return head
+	case FilterIn:
+		parts := make([]string, len(f.Values))
+		for i, v := range f.Values {
+			parts[i] = inEscaper.Replace(filterValue(v))
+		}
+		return head + ":" + strings.Join(parts, ",")
+	}
+	return head + ":" + filterValue(f.Value)
+}
+
+// inEscaper escapes a value of an in list: \, is a comma in it, \\ a backslash.
+var inEscaper = strings.NewReplacer(`\`, `\\`, ",", `\,`)
+
+func filterValue(v any) string {
+	switch v := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return v
+	case time.Time:
+		return formatTime(v)
+	case *time.Time:
+		if v == nil {
+			return ""
+		}
+		return formatTime(*v)
+	case Time:
+		return formatTime(v.Time)
+	case float64:
+		return formatFloat(v)
+	case float32:
+		return formatFloat(float64(v))
+	case fmt.Stringer:
+		return v.String()
+	}
+	return fmt.Sprint(v)
+}
+
+// featureQuery adds bbox, filter and properties, as ListFeatures and Export take them.
+func featureQuery(q url.Values, bbox *[4]float64, filters []FeatureFilter, properties []string) {
+	if b := bbox; b != nil {
+		q.Set("bbox", formatFloat(b[0])+","+formatFloat(b[1])+","+formatFloat(b[2])+","+formatFloat(b[3]))
+	}
+	for _, f := range filters {
+		q.Add("filter", f.String())
+	}
+	if properties != nil {
+		q.Set("properties", strings.Join(properties, ","))
+	}
+}
+
 // DatasetFeatureListParams pages through ListFeatures. Zero values are not sent.
 type DatasetFeatureListParams struct {
 	// BBox is [west, south, east, north]: features whose bounding box overlaps it. Nil for every feature.
 	BBox *[4]float64
+	// Filters all apply; at most 10. Property filters aren't indexed: a filtered read runs at most 8 s (400
+	// CodeFilterTooBroad past it) and waits its turn (503 CodeReadsBusy, retried).
+	Filters []FeatureFilter
+	// Properties are the columns each feature carries. Nil: every column. An empty non-nil slice: none. An unknown
+	// column is 400 CodeInvalidProperties.
+	Properties []string
 	// Limit is 1–1000, default 100.
 	Limit int
 	// Cursor is the previous page's NextCursor.
 	Cursor string
+	// Count adds DatasetFeaturePage.Count, the features BBox and Filters match.
+	Count bool
+	// CountOnly asks for Count and no features (limit=0).
+	CountOnly bool
 }
 
 func (p *DatasetFeatureListParams) query() url.Values {
 	q := query{}
 	if p != nil {
-		if b := p.BBox; b != nil {
-			url.Values(q).Set("bbox", formatFloat(b[0])+","+formatFloat(b[1])+","+formatFloat(b[2])+","+formatFloat(b[3]))
+		featureQuery(url.Values(q), p.BBox, p.Filters, p.Properties)
+		if p.CountOnly {
+			url.Values(q).Set("limit", "0")
+		} else {
+			q.int("limit", p.Limit)
 		}
-		q.int("limit", p.Limit)
 		q.str("cursor", p.Cursor)
+		if p.Count || p.CountOnly {
+			url.Values(q).Set("count", "true")
+		}
 	}
 	return url.Values(q)
 }
 
-// WriteFeaturesParams is a batch: up to 1000 upserts and deletes together, in one transaction.
+// WriteFeaturesParams is a batch: up to 1000 upserts, patches and deletes together, in one transaction. An id may
+// appear once across Upsert and Patch.
 type WriteFeaturesParams struct {
 	// Upsert features are added, or replace the feature with the same id.
 	Upsert []FeatureInput `json:"upsert,omitempty"`
+	// Patch changes features in place (FeaturePatch); each needs its ID.
+	Patch []FeaturePatch `json:"patch,omitempty"`
 	// Delete ids that aren't in the dataset are skipped.
 	Delete []FeatureID `json:"delete,omitempty"`
 }
@@ -339,7 +493,7 @@ func (s *DatasetsService) Get(ctx context.Context, name string) (*Dataset, error
 	return out.Dataset, nil
 }
 
-// Update renames a dataset or changes its description: PATCH /v1/datasets/{name}.
+// Update renames a dataset, changes its description or turns its tiles on or off: PATCH /v1/datasets/{name}.
 func (s *DatasetsService) Update(ctx context.Context, name string, params *DatasetUpdateParams) (*Dataset, error) {
 	if params == nil {
 		params = &DatasetUpdateParams{}
@@ -376,7 +530,8 @@ func (s *DatasetsService) DropColumn(ctx context.Context, name, column string) (
 	return out.Dataset, nil
 }
 
-// ListFeatures returns one page of features, in the order they were added: GET /v1/datasets/{name}/features.
+// ListFeatures returns one page of features, in the order they were added, with params' BBox, Filters and
+// Properties, and the Count when asked: GET /v1/datasets/{name}/features.
 func (s *DatasetsService) ListFeatures(ctx context.Context, name string, params *DatasetFeatureListParams) (*DatasetFeaturePage, error) {
 	var out DatasetFeaturePage
 	if _, err := s.c.do(ctx, "GET", datasetPath(name)+"/features", params.query(), nil, &out); err != nil {
@@ -385,13 +540,15 @@ func (s *DatasetsService) ListFeatures(ctx context.Context, name string, params 
 	return &out, nil
 }
 
-// EachFeature calls fn with every feature (in params.BBox), page after page, until the last page or fn returns an
-// error, which EachFeature then returns. params.Cursor is where it starts ("" for the beginning).
+// EachFeature calls fn with every feature params' BBox and Filters match, page after page, until the last page or fn
+// returns an error, which EachFeature then returns. params.Cursor is where it starts ("" for the beginning); Count
+// and CountOnly are ignored.
 func (s *DatasetsService) EachFeature(ctx context.Context, name string, params *DatasetFeatureListParams, fn func(*DatasetFeature) error) error {
 	p := DatasetFeatureListParams{}
 	if params != nil {
 		p = *params
 	}
+	p.Count, p.CountOnly = false, false
 	for {
 		page, err := s.ListFeatures(ctx, name, &p)
 		if err != nil {
@@ -440,6 +597,24 @@ func (s *DatasetsService) PutFeature(ctx context.Context, name, id string, featu
 	return &f, status == http.StatusCreated, nil
 }
 
+// PatchFeature changes one feature in place and returns it: PATCH /v1/datasets/{name}/features/{id}. The properties
+// patch names are set (a nil value clears one) and the rest kept; a Geometry replaces the one there. patch.ID is
+// ignored; id is used. A feature that isn't there is 404 not_found.
+func (s *DatasetsService) PatchFeature(ctx context.Context, name, id string, patch *FeaturePatch) (*DatasetFeature, error) {
+	if patch == nil {
+		return nil, errors.New("mapsocket: Datasets.PatchFeature needs a patch")
+	}
+	body := struct {
+		Geometry   any            `json:"geometry,omitempty"`
+		Properties map[string]any `json:"properties,omitempty"`
+	}{patch.Geometry, patch.Properties}
+	var out DatasetFeature
+	if _, err := s.c.do(ctx, "PATCH", featurePath(name, id), nil, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // DeleteFeature removes one feature: DELETE /v1/datasets/{name}/features/{id}. An id of "." or ".." can't go in a
 // URL, so it's deleted in a batch.
 func (s *DatasetsService) DeleteFeature(ctx context.Context, name, id string) error {
@@ -451,7 +626,7 @@ func (s *DatasetsService) DeleteFeature(ctx context.Context, name, id string) er
 	return err
 }
 
-// WriteFeatures upserts and deletes up to 1000 features together, in one transaction:
+// WriteFeatures upserts, patches and deletes up to 1000 features together, in one transaction:
 // POST /v1/datasets/{name}/features.
 func (s *DatasetsService) WriteFeatures(ctx context.Context, name string, params *WriteFeaturesParams) (*WriteFeaturesResult, error) {
 	if params == nil {
@@ -547,20 +722,27 @@ func (s *DatasetsService) WaitForImport(ctx context.Context, name, id string, in
 	}
 }
 
-// DatasetExportParams tunes Export.
+// DatasetExportParams tunes Export: what it returns (BBox, Filters, Properties) and how long it waits.
 type DatasetExportParams struct {
+	// BBox, Filters and Properties are as in DatasetFeatureListParams.
+	BBox       *[4]float64
+	Filters    []FeatureFilter
+	Properties []string
 	// Timeout bounds each attempt. Default the client's timeout or 2 minutes, whichever is longer.
 	Timeout time.Duration
 }
 
-// Export returns the whole dataset as one GeoJSON FeatureCollection: GET /v1/datasets/{name}/export.
+// Export returns the whole dataset, or what BBox and Filters match, as one GeoJSON FeatureCollection:
+// GET /v1/datasets/{name}/export. A bad query is a 400 before the download starts.
 func (s *DatasetsService) Export(ctx context.Context, name string, params *DatasetExportParams) (*DatasetFeatureCollection, error) {
 	var override time.Duration
+	q := url.Values{}
 	if params != nil {
 		override = params.Timeout
+		featureQuery(q, params.BBox, params.Filters, params.Properties)
 	}
 	var out DatasetFeatureCollection
-	if _, err := s.c.run(ctx, &request{method: "GET", path: datasetPath(name) + "/export", timeout: s.long(override)}, &out); err != nil {
+	if _, err := s.c.run(ctx, &request{method: "GET", path: datasetPath(name) + "/export", query: q, timeout: s.long(override)}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
