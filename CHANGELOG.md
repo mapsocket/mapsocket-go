@@ -5,6 +5,16 @@ All notable changes to the MapSocket Go SDK are recorded here. The format follow
 
 ## [Unreleased]
 
+### Added
+
+- Pre-built tiles for tilesets: `TilesetUpdateParams.Tiles` (`TilesBuilt` or `TilesOnDemand`, type `TilesMode`) turns
+  them on and off; `Tilesets.Build` (`POST /v1/tilesets/{name}/build`: the build queued, or the open one),
+  `Tilesets.ListBuilds` (`GET …/builds`, the last 20, newest first) and `Tilesets.CancelBuild`
+  (`DELETE …/builds/{buildID}`). `Tileset` has `TilesMode`, `Build`, `BuiltAt` and `BuiltBytes`. Types `TileBuild`,
+  `TileBuildReason` and `TileBuildStatus` with their constants; codes `CodeNotBuilt`, `CodeNotRunning`,
+  `CodeBuildBackoff` and `CodeTileBuildsOff`. `Build` is retried only after 429 `rate_limited` (a build queued by a
+  first attempt may end before a retry, which would then start another); 429 `build_backoff` is never retried.
+
 ## [0.6.0] - 2026-12-27
 
 ### Added

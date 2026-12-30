@@ -41,6 +41,11 @@ const (
 	// CodeWorkerUnavailable: 503 from Tilesets.Update, the change was saved but the tileset's worker couldn't take it
 	// yet; Tilesets.Deploy applies it. Never retried. Also the Code of TilesetCreateResult.DeployError.
 	CodeWorkerUnavailable = "worker_unavailable"
+	// Pre-built tiles.
+	CodeNotBuilt      = "not_built"       // 400 from Tilesets.Build: pre-built tiles are off for the tileset
+	CodeNotRunning    = "not_running"     // 409 from Tilesets.Build: the tileset is paused or failed; Deploy it
+	CodeBuildBackoff  = "build_backoff"   // 429 from Tilesets.Build: its last two builds failed; never retried
+	CodeTileBuildsOff = "tile_builds_off" // 400: this server doesn't build tilesets
 	// Georeferencer.
 	CodeNotPublished = "not_published" // 404 from Georef.Download: publish the map first
 	CodeBusy         = "busy"          // 503 from Georef.Upload: another upload to the project is still arriving

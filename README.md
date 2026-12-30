@@ -83,7 +83,7 @@ More in [`examples/`](examples).
 | `client.Places` | `List`, `Create`, `Delete` (your custom places) |
 | `client.Fraud` | `Check` (`POST /v1/fraud/check`, paid plans), `GetUser` (`GET /v1/fraud/users/{userId}`), `ListSignals` (`GET /v1/fraud/signals`), `Block`, `Unblock`, `Challenge` (`POST /v1/fraud/challenge`), `Attest` (`POST /v1/fraud/attest`) |
 | `client.Datasets` | `List`, `Create`, `Get`, `Update`, `Delete`, `AddColumn`, `DropColumn`, `ListFeatures`, `EachFeature`, `GetFeature`, `PutFeature`, `PatchFeature`, `DeleteFeature`, `WriteFeatures`, `Import`, `GetImport`, `ListImports`, `WaitForImport`, `Export` (`/v1/datasets…`, hosted datasets) |
-| `client.Tilesets` | `List`, `Create`, `Get`, `Update`, `Delete`, `Deploy` (`/v1/tilesets…`, tilesets over hosted datasets) |
+| `client.Tilesets` | `List`, `Create`, `Get`, `Update`, `Delete`, `Deploy`, `Build`, `ListBuilds`, `CancelBuild` (`/v1/tilesets…`, tilesets over hosted datasets) |
 | `client.Georef` | `List`, `Upload`, `Get`, `Update`, `Publish`, `WaitForPublish`, `Delete`, `Image`, `Download` (`/v1/georef/maps…`, georeferenced image maps) |
 
 Every method takes a `context.Context` first. Optional fields are pointers; `mapsocket.String`, `Bool`, `Int`,
@@ -211,6 +211,20 @@ A nil `Properties` takes every column; an empty non-nil slice, none. New layers 
 its worker; if that can't happen yet the change is saved and `Update` returns 503 `worker_unavailable`, which isn't
 retried. A taken name is 409 `conflict`; over the plan's tilesets or layers, 402 `plan_limit`. `Tileset.TilesStatus`
 is `TilesLive` or `TilesQuarantined` (as for datasets), and empty while the tileset isn't live.
+
+Pre-built tiles (Starter and up, within the plan's builds): `Update` with `Tiles: mapsocket.TilesBuilt` has MapSocket
+build the whole tileset into a file and serve that, still following every write; it's served on demand until the
+first build is in. The tileset then has `TilesMode`, `Build` (its open or last build), `BuiltAt` and `BuiltBytes`.
+`Build` builds it again now (or returns the open build), `ListBuilds` gives the last 20, `CancelBuild` stops an open
+one, and `Tiles: mapsocket.TilesOnDemand` turns them off. Errors: 402 `plan_limit` (the plan's built tilesets, builds
+a month or space), 400 `CodeNotBuilt` (pre-built tiles off), 409 `CodeNotRunning` (paused or failed: `Deploy` it),
+429 `CodeBuildBackoff` after two failed builds in a row (`RetryAfter`; not retried).
+
+```go
+_, err = client.Tilesets.Update(ctx, "stores-live", &mapsocket.TilesetUpdateParams{Tiles: mapsocket.TilesBuilt})
+build, err := client.Tilesets.Build(ctx, "stores-live") // build.Status == mapsocket.BuildQueued
+builds, err := client.Tilesets.ListBuilds(ctx, "stores-live") // builds[0].Status == mapsocket.BuildDone once served
+```
 
 ### Georeferenced maps
 
@@ -367,7 +381,7 @@ The client retries on its own, up to 3 times with exponential backoff and jitter
 hourly allowance used up), with `RetryAfter` set. Calls that aren't safe to send twice are retried only after
 429 `rate_limited`, which the API sends before doing anything: `Fraud.Attest` (its nonce is single use),
 `Datasets.Create`, `Datasets.AddColumn` and `Datasets.Import` (an append import sent twice would load the file
-twice), `Tilesets.Create`, `Georef.Upload`, `Georef.Publish`, `Trips.SkipStop`, `Geofences.Refresh` and
+twice), `Tilesets.Create`, `Tilesets.Build`, `Georef.Upload`, `Georef.Publish`, `Trips.SkipStop`, `Geofences.Refresh` and
 `Geofences.RefreshIsochrones`.
 After a network error, timeout or 5xx the first attempt may have worked, so those errors are returned. A 503
 `worker_unavailable` (a tileset edit saved but not applied yet) is never retried. `Code*` constants name the codes
