@@ -32,6 +32,58 @@ const (
 	TilesetFailed       TilesetStatus = "failed"
 )
 
+// TilesMode is how a tileset's tiles are made.
+type TilesMode string
+
+const (
+	TilesBuilt    TilesMode = "built"     // pre-built into a file, still following every write
+	TilesOnDemand TilesMode = "on_demand" // drawn when first asked for (the default)
+)
+
+// TileBuildReason is why a build was made.
+type TileBuildReason string
+
+const (
+	BuildFirst      TileBuildReason = "first"      // pre-built tiles turned on
+	BuildManual     TileBuildReason = "manual"     // Tilesets.Build
+	BuildDefinition TileBuildReason = "definition" // zooms or layers changed
+	BuildStale      TileBuildReason = "stale"      // rebuilt after a pause
+	BuildCompact    TileBuildReason = "compact"    // MapSocket's own, to fold in many edits
+)
+
+// TileBuildStatus is where a build is. Open: queued, running, built, swapping. Ended: done (served), failed, canceled.
+type TileBuildStatus string
+
+const (
+	BuildQueued   TileBuildStatus = "queued"
+	BuildRunning  TileBuildStatus = "running"
+	BuildBuilt    TileBuildStatus = "built"
+	BuildSwapping TileBuildStatus = "swapping"
+	BuildDone     TileBuildStatus = "done"
+	BuildFailed   TileBuildStatus = "failed"
+	BuildCanceled TileBuildStatus = "canceled"
+)
+
+// TileBuild is one build of a tileset's pre-built tiles.
+type TileBuild struct {
+	ID     string          `json:"id"`
+	Reason TileBuildReason `json:"reason"`
+	Status TileBuildStatus `json:"status"`
+	// Attempt counts the attempts so far (a build is retried after a crash, up to 3 times).
+	Attempt *int `json:"attempt"`
+	// Step is the builder's current step while it runs; nil otherwise.
+	Step *string `json:"step"`
+	// Rows read, tiles written and the file's size, as far as the build got; nil before.
+	Rows  *int64 `json:"rows"`
+	Tiles *int64 `json:"tiles"`
+	Bytes *int64 `json:"bytes"`
+	// Error says why it failed; nil otherwise.
+	Error       *string `json:"error"`
+	RequestedAt Time    `json:"requestedAt"`
+	StartedAt   Time    `json:"startedAt"`
+	FinishedAt  Time    `json:"finishedAt"`
+}
+
 // HostedLayerInput is a tileset layer: one of the project's hosted datasets. At most 20 layers per tileset, derived
 // ones included.
 type HostedLayerInput struct {
@@ -104,6 +156,13 @@ type Tileset struct {
 	TilesQuarantinedUntil Time `json:"tilesQuarantinedUntil"`
 	LastUpdateAt          Time `json:"lastUpdateAt"`
 	CreatedAt             Time `json:"createdAt"`
+	// TilesMode is TilesBuilt while pre-built tiles are on (TilesetUpdateParams.Tiles), TilesOnDemand otherwise.
+	TilesMode TilesMode `json:"tilesMode"`
+	// Build is its open build, or else its last one; nil when it was never built.
+	Build *TileBuild `json:"build"`
+	// BuiltAt and BuiltBytes describe the file it serves; zero and nil while it's served on demand.
+	BuiltAt    Time   `json:"builtAt"`
+	BuiltBytes *int64 `json:"builtBytes"`
 }
 
 // ErrorDetail is an error the API reports inside a successful response.
@@ -140,6 +199,10 @@ type TilesetUpdateParams struct {
 	// ClearAttribution and ClearDescription send null, removing them.
 	ClearAttribution bool
 	ClearDescription bool
+	// Tiles turns pre-built tiles on (TilesBuilt) or off (TilesOnDemand); "" leaves them. On, MapSocket builds the
+	// whole tileset into a file and serves that, on demand until the first build is in; within the plan's
+	// tileBuilds (402 plan_limit over it, and nothing in the call is saved). Off cancels open builds and drops the file.
+	Tiles TilesMode
 }
 
 // MarshalJSON sends only what's set, and null for ClearAttribution and ClearDescription.
@@ -165,6 +228,9 @@ func (p TilesetUpdateParams) MarshalJSON() ([]byte, error) {
 		m["description"] = nil
 	case p.Description != nil:
 		m["description"] = *p.Description
+	}
+	if p.Tiles != "" {
+		m["tiles"] = p.Tiles
 	}
 	return json.Marshal(m)
 }
@@ -238,4 +304,43 @@ func (s *TilesetsService) Deploy(ctx context.Context, name string) (*Tileset, er
 		return nil, err
 	}
 	return out.Tileset, nil
+}
+
+type buildEnvelope struct {
+	Build *TileBuild `json:"build"`
+}
+
+// Build builds a tileset with pre-built tiles on again now: POST /v1/tilesets/{name}/build. It returns the build
+// queued, or the open one if there is one. It counts against the plan's tileBuildsPerMonth once it starts. It's
+// retried only after 429 rate_limited: after a timeout or a 5xx the build may have been queued, and may have ended
+// before a retry, which would queue another (check ListBuilds). Errors: 400 CodeNotBuilt (pre-built tiles off), 409 CodeNotRunning (paused or
+// failed: Deploy it), 402 CodePlanLimit, 429 CodeBuildBackoff after two failed builds in a row of the same
+// definition (RetryAfter says when; never retried).
+func (s *TilesetsService) Build(ctx context.Context, name string) (*TileBuild, error) {
+	var out buildEnvelope
+	if _, err := s.c.doUnsafe(ctx, "POST", tilesetPath(name)+"/build", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Build, nil
+}
+
+// ListBuilds returns a tileset's last 20 builds, newest first: GET /v1/tilesets/{name}/builds.
+func (s *TilesetsService) ListBuilds(ctx context.Context, name string) ([]TileBuild, error) {
+	var out struct {
+		Builds []TileBuild `json:"builds"`
+	}
+	if _, err := s.c.do(ctx, "GET", tilesetPath(name)+"/builds", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Builds, nil
+}
+
+// CancelBuild cancels an open build: DELETE /v1/tilesets/{name}/builds/{buildID}. One that already ended is
+// returned as it is.
+func (s *TilesetsService) CancelBuild(ctx context.Context, name, buildID string) (*TileBuild, error) {
+	var out buildEnvelope
+	if _, err := s.c.do(ctx, "DELETE", tilesetPath(name)+"/builds/"+esc(buildID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Build, nil
 }
