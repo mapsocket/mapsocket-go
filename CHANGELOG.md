@@ -5,6 +5,8 @@ All notable changes to the MapSocket Go SDK are recorded here. The format follow
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-30
+
 ### Added
 
 - Pre-built tiles for tilesets: `TilesetUpdateParams.Tiles` (`TilesBuilt` or `TilesOnDemand`, type `TilesMode`) turns
